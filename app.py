@@ -1,3 +1,4 @@
+import html
 import json
 import os
 import uuid
@@ -21,6 +22,7 @@ load_dotenv()
 ROOT = Path(__file__).resolve().parent
 PROMPT_PATH = ROOT / "data" / "system_prompt.md"
 SESSIONS_PATH = ROOT / "data" / "sessions.json"
+UI_CSS_PATH = ROOT / "ui.css"
 
 
 @dataclass
@@ -156,18 +158,33 @@ MAX_TOOL_ROUNDS = 3
 # модель пишет вызов своими тегами прямо в текст, и пользователь видит разметку.
 REPORT_REQUEST = (
     "Функции больше недоступны. "
-    "Напиши итоговый отчёт только по уже полученным материалам и расчётам. "
-    "Сначала вывод в 2–5 предложениях, затем разделы: "
-    "ключевые цифры (показатель, значение, единица, период, источник), "
-    "драйверы, сценарии, риски, источники. "
-    "У каждой нетривиальной цифры — имя источника и дата новости, страница отчёта "
-    "или имя модели и горизонт прогноза. "
+    "Напиши ответ на вопрос пользователя только по уже полученным материалам и расчётам. "
+    "Сначала прямой ответ. У каждой нетривиальной цифры — единица, период и источник: "
+    "имя и дата новости, страница отчёта или имя модели и горизонт прогноза. "
+    "Узкий вопрос не разворачивай в обзор рынка. "
     "Не вызывай функции и не пиши служебную разметку."
 )
 REPORT_RETRY = (
-    "Это был служебный вызов функции, а не отчёт. Функции выключены. "
-    "Сразу напиши отчёт в том формате по уже найденному, без разметки вызова."
+    "Это был служебный вызов функции, а не ответ. Функции выключены. "
+    "Сразу напиши ответ на вопрос пользователя по уже найденному, без разметки вызова."
 )
+# Отдельный вызов после черновика. Узкий вопрос: закрыт ли запрос.
+# Сомнение — «да», иначе короткий верный текст будет переписан в обзор.
+REVIEW_PROMPT = """Ты проверяешь, отвечает ли готовый текст на запрос пользователя.
+
+Критерий один: закрыт ли запрос.
+- Есть прямой ответ на то, что спросили.
+- Если пользователь задал формат (коротко, таблица, один показатель, список), формат соблюдён.
+- Текст не уходит в другую тему вместо ответа.
+
+Узкий вопрос, закрытый коротко, — это ответ. Не требуй обзора рынка и разделов, которых не просили.
+Не оценивай стиль. Не предлагай новые поиски и расчёты: доработка идёт только по уже написанному.
+Сомневаешься — ставь fits true. fits false только когда текст явно мимо: ответил не на тот вопрос, не дал то, что прямо попросили, или проигнорировал заданный формат.
+
+Ответ строго JSON без пояснений вокруг:
+{"fits": true}
+или
+{"fits": false, "comments": "что не так и как переписать, до 60 слов"}"""
 # За один раунд модель часто просит несколько поисков сразу, а каждый поиск
 # новостей — это больше десятка платных запросов к Search API. Поэтому лимит
 # на весь ответ. Поиск по PDF и прогноз цены локальные и в этот счётчик не входят.
@@ -210,6 +227,7 @@ class TurnResult:
 # call: title, name, arguments, query, days, text (режим поиска или подпись графика)
 # result: title, content (JSON, который получила модель), rejected, chart
 # note: title, text
+# review: fits, title, text, comments, draft — проверка, закрывает ли черновик запрос
 # Причины отбраковки в `rejected` модель не видит: в её JSON только список доменов.
 # `chart` — уже проверенные ряды. Картинку из них собирает экран, не модель.
 
@@ -249,15 +267,19 @@ def reply(llm: LLM, messages: list[dict], sources: list[news.Source], mode: str)
     окажется внутри ответа и его не свернуть:
     - `str` — кусок итогового текста;
     - `ReasoningChunk` — кусок рассуждения;
-    - `dict` — готовый шаг (`call`, `result`, `note`).
+    - `dict` — готовый шаг (`call`, `result`, `note`, `review`) или сигнал
+      `reset_answer`: черновик в чате заменяется доработкой.
 
     Если модель просит `search_news`, ищем с охватом `mode`. Если просит
     `search_documents`, ищем фрагменты загруженных PDF: сколько штук вернуть,
-    она задаёт параметром `k`. `forecast_price` считает сценарий цены,
-    `draw_chart` только рисует уже переданные ряды. Результат кладётся
-    в историю запроса как сообщение `tool`, и модель отвечает снова.
-    В режиме `off` нет только поиска новостей. Отчёты, прогноз и график
-    доступны в любом режиме.
+    она задаёт параметром `k`.     `forecast_price` считает сценарий цены, `read_series` читает сохранённый
+    CSV, `draw_chart` рисует переданные ряды или этот CSV по `dataset_id`.
+    Результат кладётся в историю запроса как сообщение `tool`, и модель
+    отвечает снова. В режиме `off` нет только поиска новостей. Отчёты,
+    ряды, прогноз и график доступны в любом режиме.
+
+    Когда текст готов, `guard_answer` отдельно спрашивает, закрывает ли он
+    запрос. Если нет — один раз переписывает его без функций.
     """
     client = OpenAI(api_key=llm.api_key, base_url=llm.base_url)
     enabled = [source for source in sources if source.enabled]
@@ -265,6 +287,8 @@ def reply(llm: LLM, messages: list[dict], sources: list[news.Source], mode: str)
     searches = 0
     charts_drawn = 0
     retried = False
+    # Текст раундов в том виде, в каком его видит чат. Нужен проверке.
+    parts: list[str] = []
     for round_number in range(MAX_TOOL_ROUNDS + 1):
         if round_number == MAX_TOOL_ROUNDS and tools:
             yield {
@@ -277,7 +301,9 @@ def reply(llm: LLM, messages: list[dict], sources: list[news.Source], mode: str)
             }
             messages.append({"role": "user", "content": REPORT_REQUEST})
         round_tools = tools if round_number < MAX_TOOL_ROUNDS else None
-        calls, reasoning, answered = yield from stream_round(client, llm, messages, round_tools)
+        calls, reasoning, prose = yield from stream_round(client, llm, messages, round_tools)
+        if prose.strip():
+            parts.append(prose)
         if calls and round_tools:
             messages.append(tool_call_message(calls, reasoning))
             for call in calls:
@@ -291,35 +317,41 @@ def reply(llm: LLM, messages: list[dict], sources: list[news.Source], mode: str)
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
             continue
         # Вызов пришёл текстом, когда функции уже выключены. Поиск не повторяем:
-        # данных хватает, не хватает самого отчёта.
-        if calls and not answered and not retried:
+        # данных хватает, не хватает самого ответа.
+        if calls and not prose.strip() and not retried:
             retried = True
             yield {
                 "kind": "note",
                 "title": "В текст попал вызов функции",
-                "text": "Модель написала служебный вызов вместо отчёта. Прошу оформить отчёт по уже найденному.",
+                "text": "Модель написала служебный вызов вместо ответа. Прошу ответить по уже найденному.",
             }
             messages.append({"role": "user", "content": REPORT_RETRY})
-            _, _, answered = yield from stream_round(client, llm, messages, None)
-            if not answered:
+            _, _, prose = yield from stream_round(client, llm, messages, None)
+            if not prose.strip():
                 yield tool_markup.LEAKED_NOTE
-            return
+                return
+            parts.append(prose)
+        yield from guard_answer(client, llm, messages, parts)
         return
 
 
 def agent_tools(enabled: list[news.Source], mode: str) -> list[dict]:
-    """Новости, отчёты, прогноз и график. Пустой список значит «инструментов нет»."""
+    """Новости, отчёты, ряды, прогноз и график. Пустой список значит «инструментов нет»."""
     tools: list[dict] = []
     news_tool = search_tools(enabled, mode)
     if news_tool:
         tools.extend(news_tool)
     if documents.tool_enabled():
         tools.append(documents.search_tool())
+    # Список рядов один на оба описания: id могли появиться, пока вкладка открыта.
+    listing = forecast.dataset_listing()
+    tools.append(forecast.series_tool(listing))
     # Прогноз в списке всегда. Если ничего не загружено, функция сама
     # возвращает эту ошибку — иначе модель выдумает ценовой путь.
     tools.append(forecast.forecast_tool())
-    # График тоже всегда: он ничего не скачивает, только рисует переданные ряды.
-    tools.append(charts.chart_tool())
+    # График тоже всегда. Свои точки рисуются как есть. dataset_id читает
+    # уже сохранённый CSV и ничего не скачивает.
+    tools.append(charts.chart_tool(listing))
     return tools
 
 
@@ -339,6 +371,8 @@ def run_tool(call: dict, enabled: list[news.Source], mode: str, searches: int, c
         return (yield from document_tool(call))
     if name == "forecast_price":
         return (yield from forecast_call(call))
+    if name == "read_series":
+        return (yield from series_call(call))
     if name == "draw_chart":
         return (yield from chart_call(call, charts_drawn))
     if name and name != "search_news":
@@ -406,6 +440,25 @@ def search_tools(enabled: list[news.Source], mode: str) -> list[dict] | None:
     return None
 
 
+def create_completion(client: OpenAI, **kwargs):
+    """Запрос без цепочки рассуждений.
+
+    У DeepSeek режим thinking включён по умолчанию, усилие высокое. Пока в
+    запросе есть инструменты, рассуждение каждого шага дописывается в следующий
+    вызов и перебивает системный промпт. Поэтому выключаем его. Если модель
+    параметр не принимает, повторяем тот же запрос без него.
+    """
+    try:
+        return client.chat.completions.create(
+            **kwargs,
+            extra_body={"thinking": {"type": "disabled"}},
+        )
+    except Exception as exc:
+        if "thinking" not in str(exc).lower():
+            raise
+        return client.chat.completions.create(**kwargs)
+
+
 def stream_round(client: OpenAI, llm: LLM, messages: list[dict], tools: list[dict] | None):
     """Один запрос к модели.
 
@@ -414,12 +467,13 @@ def stream_round(client: OpenAI, llm: LLM, messages: list[dict], tools: list[dic
     их по `index`. Если модель написала вызов тегами DSML прямо в текст,
     теги в чат не попадают: из них собирается такой же вызов.
 
-    Возвращает вызовы, полное рассуждение и флаг, был ли обычный текст.
-    Рассуждение нужно вернуть API вместе с вызовом: DeepSeek в режиме
-    рассуждений иначе отклонит следующий запрос.
+    Возвращает вызовы, полное рассуждение и текст ответа.
+    Рассуждение нужно вернуть API вместе с вызовом, если модель всё же
+    прислала его: иначе следующий запрос с инструментами она отклонит.
     """
     options = {"tools": tools} if tools else {}
-    stream = client.chat.completions.create(
+    stream = create_completion(
+        client,
         model=llm.model,
         messages=messages,
         stream=True,
@@ -456,7 +510,7 @@ def stream_round(client: OpenAI, llm: LLM, messages: list[dict], tools: list[dic
     # Поле `tool_calls` важнее текста: это тот же вызов, уже разобранный API.
     # Теги используем только когда API прислал их как обычный текст.
     parsed = list(calls.values()) or leaked.calls
-    return parsed, reasoning, bool(prose.strip())
+    return parsed, reasoning, prose
 
 
 def tool_call_message(calls: list[dict], reasoning: str) -> dict:
@@ -476,6 +530,152 @@ def tool_call_message(calls: list[dict], reasoning: str) -> dict:
     if reasoning:
         message["reasoning_content"] = reasoning
     return message
+
+
+def clip(text: str, limit: int) -> str:
+    """Оставляет начало и конец: проверка должна видеть и вопрос, и вывод."""
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    head = limit // 2
+    return text[:head] + "\n…\n" + text[-(limit - head) :]
+
+
+def dialogue_excerpt(messages: list[dict]) -> str:
+    """Реплики пользователя и агента без результатов функций.
+
+    Служебные просьбы («напиши ответ», «перепиши») — не запрос пользователя,
+    их в проверку не кладём.
+    """
+    lines = []
+    for message in messages:
+        role = message.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        content = (message.get("content") or "").strip()
+        if not content or content in (REPORT_REQUEST, REPORT_RETRY):
+            continue
+        if content.startswith("Проверка:"):
+            continue
+        who = "Пользователь" if role == "user" else "Агент"
+        lines.append(f"{who}: {content}")
+    return "\n\n".join(lines)
+
+
+def parse_review(raw: str) -> tuple[bool | None, str]:
+    """Достаёт fits и замечания. Кривой JSON — проверка не читается, черновик остаётся."""
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start < 0 or end <= start:
+        return None, ""
+    try:
+        data = json.loads(raw[start : end + 1])
+    except json.JSONDecodeError:
+        return None, ""
+    if not isinstance(data, dict):
+        return None, ""
+    fits = data.get("fits")
+    if fits is True or fits == "true":
+        return True, ""
+    if fits is False or fits == "false":
+        comments = str(data.get("comments") or "").strip()
+        if len(comments) > 1000:
+            comments = comments[:1000].rstrip()
+        return False, comments or "Текст не отвечает на запрос пользователя."
+    return None, ""
+
+
+def review_trace(fits: bool | None, comments: str, error: str = "") -> dict:
+    if fits is True:
+        text = "Текст отвечает на запрос пользователя."
+    elif fits is False:
+        text = comments
+    else:
+        text = "Проверку не удалось выполнить. Показан исходный текст."
+        if error:
+            text += " " + error
+    step = {"kind": "review", "title": "Проверка ответа", "text": text}
+    if fits is not None:
+        step["fits"] = fits
+    if comments:
+        step["comments"] = comments
+    return step
+
+
+def review_answer(
+    client: OpenAI, llm: LLM, messages: list[dict], answer: str
+) -> tuple[bool | None, str, str]:
+    """Спрашивает модель, закрывает ли текст запрос.
+
+    Возвращает fits, замечания и текст ошибки. fits is None — проверку не
+    прочитали, ответ не переписываем.
+    """
+    excerpt = dialogue_excerpt(messages)
+    if not excerpt:
+        return None, "", "в диалоге нет реплики пользователя"
+    payload = json.dumps(
+        {"dialogue": clip(excerpt, 8000), "answer": clip(answer, 12000)},
+        ensure_ascii=False,
+    )
+    try:
+        response = create_completion(
+            client,
+            model=llm.model,
+            temperature=0,
+            response_format={"type": "json_object"},
+            messages=[
+                {"role": "system", "content": REVIEW_PROMPT},
+                {"role": "user", "content": payload},
+            ],
+        )
+        raw = response.choices[0].message.content or ""
+    except Exception as exc:
+        return None, "", str(exc)[:200]
+    fits, comments = parse_review(raw)
+    if fits is None and raw.strip():
+        return None, "", "ответ проверки не разобран"
+    return fits, comments, ""
+
+
+def revise_request(comments: str) -> str:
+    return (
+        "Проверка: текст не отвечает на запрос пользователя.\n"
+        f"Замечания: {comments}\n\n"
+        "Перепиши ответ так, чтобы замечания были закрыты. "
+        "Функции недоступны: не вызывай их и не пиши служебную разметку. "
+        "Опирайся только на уже полученные материалы и на диалог. "
+        "Не добавляй цифр, которых в них нет. "
+        "Если запрошенного факта нет, так и напиши."
+    )
+
+
+def guard_answer(client: OpenAI, llm: LLM, messages: list[dict], parts: list[str]):
+    """Один проход проверки. Второй круг не запускаем: он снова раздувает вызовы.
+
+    Доработка идёт без инструментов. Пустой повторный текст не подменяет черновик.
+    """
+    draft = "".join(parts).strip()
+    if not draft:
+        return
+    fits, comments, error = review_answer(client, llm, messages, draft)
+    step = review_trace(fits, comments, error)
+    if fits is False:
+        step["draft"] = draft
+    yield step
+    if fits is not False:
+        return
+    yield {"kind": "reset_answer"}
+    messages.append({"role": "assistant", "content": draft})
+    messages.append({"role": "user", "content": revise_request(comments)})
+    _, _, revised = yield from stream_round(client, llm, messages, None)
+    if revised.strip():
+        return
+    yield {
+        "kind": "note",
+        "title": "Доработка пустая",
+        "text": "Повторный текст не получился. Показан черновик.",
+    }
+    yield draft
 
 
 def search_arguments(call: dict) -> tuple[str, int]:
@@ -555,12 +755,19 @@ def chart_arguments(call: dict) -> dict:
 
 def chart_call(call: dict, drawn: int):
     arguments = chart_arguments(call)
+    arguments, windows = forecast.attach_chart_series(arguments)
     step = {
         "kind": "call",
         "title": "Вызов draw_chart",
         "name": "draw_chart",
         "arguments": call.get("arguments") or "",
     }
+    if arguments.get("error"):
+        step["text"] = "Ряд не прочитан"
+        yield step
+        content = json.dumps({"error": arguments["error"]}, ensure_ascii=False)
+        yield {"kind": "result", "title": "График не построен", "content": content}
+        return content
     if drawn >= charts.MAX_CHARTS:
         step["text"] = "Лимит графиков на ответ"
         yield step
@@ -584,13 +791,75 @@ def chart_call(call: dict, drawn: int):
         content = json.dumps({"error": prepared["error"]}, ensure_ascii=False)
         yield {"kind": "result", "title": "График не построен", "content": content}
         return content
-    content = json.dumps(prepared["message"], ensure_ascii=False)
+    message = dict(prepared["message"])
+    if windows:
+        message["datasets"] = [
+            {
+                "id": item["id"],
+                "title": item["title"],
+                "unit": item["unit"],
+                "source": item["source"],
+                "start": item["start"],
+                "end": item["end"],
+                "points": item["points"],
+            }
+            for item in windows
+        ]
+        message["note"] = (
+            message["note"]
+            + " Точки взяты из сохранённого CSV и заново не скачивались. "
+            "Конец ряда — последняя точка файла, не сегодняшний день. "
+            "Не добавляй месяцы из новостей. Источник для текста — поле source."
+        )
+    content = json.dumps(message, ensure_ascii=False)
     yield {
         "kind": "result",
         "title": f"График «{chart['title']}»",
         "content": content,
         "chart": chart,
     }
+    return content
+
+
+def series_arguments(call: dict) -> tuple[object, object]:
+    """Достаёт id рядов и длину окна. Кривой JSON не роняет ответ."""
+    try:
+        arguments = json.loads(call.get("arguments") or "{}")
+    except json.JSONDecodeError:
+        return None, "broken"
+    if not isinstance(arguments, dict):
+        return None, "broken"
+    dataset_ids = arguments.get("dataset_ids")
+    if dataset_ids is None and arguments.get("dataset_id"):
+        dataset_ids = [arguments.get("dataset_id")]
+    return dataset_ids, arguments.get("last_months", forecast.SERIES_WINDOW_DEFAULT)
+
+
+def series_call(call: dict):
+    dataset_ids, months = series_arguments(call)
+    yield {
+        "kind": "call",
+        "title": "Вызов read_series",
+        "name": "read_series",
+        "arguments": call.get("arguments") or "",
+        "dataset_ids": dataset_ids if isinstance(dataset_ids, list) else [],
+        "last_months": months if isinstance(months, int) and not isinstance(months, bool) else None,
+        "text": "Сохранённый ряд",
+    }
+    if months == "broken":
+        result = {"error": "Аргументы не JSON. Нужны dataset_ids и, если окно не год, last_months."}
+    else:
+        try:
+            result = forecast.read_series(dataset_ids, months)
+        except Exception as exc:
+            result = {"error": str(exc)}
+    content = forecast.result_json(result)
+    if result.get("error"):
+        title = "Ряд не прочитан"
+    else:
+        names = ", ".join(item.get("title") or item.get("id") or "" for item in result.get("series") or [])
+        title = f"Ряд: {names}" if names else "Ряд прочитан"
+    yield {"kind": "result", "title": title, "content": content}
     return content
 
 
@@ -659,6 +928,19 @@ def show_step(step: dict, *, key: str | None = None) -> None:
         if step.get("text"):
             st.markdown(step["text"])
         return
+    if kind == "review":
+        st.markdown("**Проверка: отвечает ли текст на запрос**")
+        if step.get("fits") is False:
+            st.markdown("Текст не отвечает на запрос. Отправлен на доработку.")
+            if step.get("comments"):
+                st.markdown(step["comments"])
+            draft = step.get("draft") or ""
+            if draft:
+                with st.expander("Черновик", key=f"{key}_draft" if key else None):
+                    st.markdown(draft)
+            return
+        st.markdown(step.get("text") or "")
+        return
     if kind == "call":
         show_call(step)
         return
@@ -682,6 +964,13 @@ def show_call(step: dict) -> None:
         if isinstance(shock, (int, float)):
             line += f" · добыча {shock:g} млн барр./сут"
         st.markdown(line)
+    elif name == "read_series":
+        ids = step.get("dataset_ids") or []
+        shown = ", ".join(str(item) for item in ids) or "ряд не указан"
+        line = f"Ряды: {inline_code(shown)}"
+        if step.get("last_months"):
+            line += f" · {step['last_months']} мес."
+        st.markdown(line)
     elif name == "search_documents":
         asked = step.get("query") or "пустой запрос"
         st.markdown(f"Запрос: {inline_code(asked)} · фрагментов: {step.get('k') or documents.DEFAULT_K}")
@@ -701,6 +990,8 @@ def show_call(step: dict) -> None:
             st.caption("Это не JSON. Функция получит пустую модель и вернёт ошибку.")
         elif name == "draw_chart":
             st.caption("Это не JSON. График не построен.")
+        elif name == "read_series":
+            st.caption("Это не JSON. Ряд не прочитан.")
         else:
             st.caption("Это не JSON. Поиск пошёл с пустым запросом и сроком по умолчанию.")
     else:
@@ -720,6 +1011,8 @@ def show_result(step: dict, *, key: str | None = None) -> None:
         return
     if isinstance(data.get("points"), list):
         show_forecast_result(data)
+    elif isinstance(data.get("series"), list):
+        show_series_result(data)
     elif data.get("shown"):
         st.markdown(data.get("note") or "График показан в сообщении.")
     elif data.get("error") and "items" not in data and "fragments" not in data:
@@ -783,6 +1076,29 @@ def show_chart(chart: dict, *, key: str) -> None:
         source = str(chart.get("source") or "").strip()
         if source:
             st.caption(source)
+
+
+def show_series_result(data: dict) -> None:
+    """Окно CSV в ходе работы. Короткий ряд виден таблицей, длинный остаётся в JSON."""
+    if data.get("note"):
+        st.markdown(str(data["note"]))
+    for item in data.get("series") or []:
+        if not isinstance(item, dict):
+            continue
+        title = item.get("title") or item.get("id") or "ряд"
+        unit = item.get("unit") or ""
+        st.markdown(f"**{title}** · {unit} · {item.get('start') or ''}—{item.get('end') or ''}")
+        points = item.get("points") or []
+        if points and len(points) <= 24:
+            st.dataframe(
+                pd.DataFrame(points).rename(columns={"x": "Месяц", "y": "Значение"}),
+                hide_index=True,
+                width="stretch",
+            )
+        elif points:
+            st.caption(f"{len(points)} точек. Таблица — в JSON ниже.")
+        if item.get("source"):
+            st.caption(str(item["source"]))
 
 
 def show_forecast_result(data: dict) -> None:
@@ -900,7 +1216,8 @@ def show_saved_message(message: dict, *, key: str) -> None:
         trace, content = legacy_trace(content)
     if message.get("role") == "assistant":
         content = tool_markup.answer_text(content)
-    with st.chat_message(message.get("role") or "assistant"):
+    role = message.get("role") or "assistant"
+    with st.chat_message(role, avatar=message_avatar(role)):
         if trace:
             with st.expander(trace_label(trace), expanded=False, key=key):
                 show_trace(trace, key=key)
@@ -925,6 +1242,10 @@ def run_agent_turn(llm: LLM, history: list[dict], sources: list[news.Source], mo
     painted = 0
     answer = ""
     folded = False
+    # Ключ виджета занят до конца прогона, даже если блок уже затёрт через st.empty().
+    # Второй paint с тем же live_chart_0 роняет ответ. Пока графики те же, блок не трогаем.
+    chart_generation = 0
+    shown_charts: list[dict] | None = None
 
     def visible_steps() -> list[dict]:
         steps = list(trace)
@@ -943,13 +1264,19 @@ def run_agent_turn(llm: LLM, history: list[dict], sources: list[news.Source], mo
                 show_trace(steps)
 
     def paint_charts() -> None:
+        nonlocal chart_generation, shown_charts
         specs = message_charts(trace)
+        if specs == shown_charts:
+            return
         if not specs:
+            shown_charts = specs
             charts_holder.empty()
             return
+        chart_generation += 1
         with charts_holder.container():
             for chart_index, chart in enumerate(specs):
-                show_chart(chart, key=f"live_chart_{chart_index}")
+                show_chart(chart, key=f"live_chart_{chart_generation}_{chart_index}")
+        shown_charts = specs
 
     def show_answer(*, done: bool) -> None:
         if answer:
@@ -978,6 +1305,11 @@ def run_agent_turn(llm: LLM, history: list[dict], sources: list[news.Source], mo
                     show_answer(done=False)
                 continue
             if isinstance(event, dict):
+                # Сигнал, не шаг: черновик уже на экране, его место займёт доработка.
+                if event.get("kind") == "reset_answer":
+                    answer = ""
+                    answer_box.markdown("_Дорабатываю ответ…_")
+                    continue
                 commit_reasoning()
                 trace.append(event)
                 folded = False
@@ -1074,13 +1406,14 @@ def documents_table(docs: list[documents.Document]) -> pd.DataFrame:
 
 
 def show_documents_page() -> None:
-    st.subheader("Дополнительные источники")
-    st.caption(
+    page_header(
+        "Источники",
+        "Дополнительные источники",
         "Сюда кладутся большие аналитические отчёты в PDF: открытые обзоры и закрытые "
         "файлы, которые нельзя отправлять наружу. Текст режется на фрагменты, фрагменты "
         "считаются в векторы локальной моделью и лежат в базе FAISS. Агент в чате сам "
         "ищет по ним и сам выбирает, сколько фрагментов взять. В ответе он называет "
-        "документ и страницу. Файлы хранятся в data/documents; закрытые в git не попадают."
+        "документ и страницу. Файлы хранятся в data/documents; закрытые в git не попадают.",
     )
     if documents.index_is_stale() and documents.read_catalog().documents:
         try:
@@ -1231,26 +1564,29 @@ def show_documents_page() -> None:
 
 def show_model_card(card: forecast.ModelCard) -> None:
     with st.container(border=True):
-        st.markdown(f"**{card.title}**")
-        if card.remote:
-            origin = "нейросеть с Hugging Face"
-        elif card.pretrained:
-            origin = "предобученная"
+        if card.loaded:
+            state = ":green-badge[:material/check: Агенту доступна]"
         else:
-            origin = "обучена на своём ряде"
-        st.caption(f"{card.method_label} · {origin}")
+            state = ":gray-badge[Не загружена]"
+        if card.remote:
+            origin = ":violet-badge[Hugging Face]"
+        elif card.pretrained:
+            origin = ":gray-badge[Предобученная]"
+        else:
+            origin = ":orange-badge[Свой ряд]"
+        st.markdown(f"{state} {origin}")
+        st.markdown(f"**{card.title}**")
+        st.caption(card.method_label)
         st.markdown(card.summary)
         st.caption(f"{card.series_title} · {card.trained_from}—{card.trained_through} · {card.metric}")
         if card.source:
             st.caption(card.source)
         if card.loaded:
-            st.caption("Агенту доступна")
             if st.button("Выгрузить", key=f"unload_{card.id}", width="stretch"):
                 forecast.unload(card.id)
                 st.rerun()
             return
-        st.caption("Не загружена")
-        if st.button("Загрузить", key=f"load_{card.id}", width="stretch"):
+        if st.button("Загрузить", key=f"load_{card.id}", type="primary", width="stretch"):
             try:
                 spinner = "Скачиваю веса с Hugging Face" if card.remote else "Загружаю коэффициенты"
                 with st.spinner(spinner):
@@ -1263,13 +1599,14 @@ def show_model_card(card: forecast.ModelCard) -> None:
 
 def show_models_page() -> None:
     forecast.prune_loaded()
-    st.subheader("Модели")
-    st.caption(
+    page_header(
+        "Расчёт",
+        "Модели",
         "Карточка — уже оценённая модель цены. «Загрузить» открывает её агенту в чате. "
         "У ARIMA, сглаживания и регрессии коэффициенты читаются из файла. "
         "У Chronos кнопка в первый раз скачивает веса с Hugging Face, дальше они лежат локально. "
         "Пока модель не загружена, агент не подставляет её цифры. "
-        "Свой ряд и обучение — в разделе «Данные»."
+        "Свой ряд и обучение — в разделе «Данные».",
     )
     notice = st.session_state.pop("models_notice", "")
     if notice:
@@ -1461,7 +1798,118 @@ def show_models_page() -> None:
             show_forecast_result(result)
 
 
-st.set_page_config(page_title="Чат", layout="wide", initial_sidebar_state="expanded")
+def inject_theme() -> None:
+    """Подключает ui.css. Палитра виджетов живёт в `.streamlit/config.toml`.
+
+    Тема красит кнопки, таблицы, поля и графики. CSS нужен там, где настройки
+    темы нет: боковое меню, шапка страницы, метки над чатом. Файл читается на
+    каждом прогоне, поэтому правка ui.css видна после перезапуска скрипта.
+    Стиль вставляется
+    в боковую панель, а правило в файле прячет сам контейнер, чтобы не оставалась
+    пустая полоса.
+    """
+    css = UI_CSS_PATH.read_text(encoding="utf-8")
+    st.markdown("<style>" + css + "</style>", unsafe_allow_html=True)
+
+
+def page_header(kicker: str, title: str, lead: str = "") -> None:
+    """Шапка раздела: короткая рубрика, заголовок и зачем эта страница."""
+    lead_html = f'<p class="lead">{html.escape(lead)}</p>' if lead else ""
+    st.markdown(
+        (
+            '<header class="page-head">'
+            f'<p class="kicker">{html.escape(kicker)}</p>'
+            f"<h1>{html.escape(title)}</h1>"
+            f"{lead_html}"
+            "</header>"
+        ),
+        unsafe_allow_html=True,
+    )
+
+
+def message_avatar(role: str) -> str:
+    if role == "user":
+        return ":material/person:"
+    return ":material/oil_barrel:"
+
+
+def forecast_chip(titles: list[str]) -> tuple[str, str]:
+    """Короткая метка прогноза и полная подсказка со списком загруженных моделей."""
+    if not titles:
+        return (
+            "Прогноз выключен",
+            "Пока на вкладке «Модели» не нажата «Загрузить», агент не подставляет ценовой путь.",
+        )
+    hint = (
+        "Загружены: "
+        + ", ".join(titles)
+        + ". Агент вызывает прогноз сам, когда просят путь цены или эффект изменения добычи."
+    )
+    if len(titles) == 1:
+        return f"Прогноз: {titles[0]}", hint
+    return f"Прогноз: {titles[0]} и ещё {len(titles) - 1}", hint
+
+
+def chat_status(loaded_titles: list[str]) -> None:
+    """Метки вместо стопки серых подписей. Подробности — во всплывающей подсказке."""
+    pdf_on = documents.tool_enabled()
+    chips = [
+        (
+            "Отчёты в поиске" if pdf_on else "Отчёты не загружены",
+            (
+                "PDF из «Дополнительных источников» агент ищет в любом режиме новостей "
+                "и сам выбирает, сколько фрагментов взять."
+            )
+            if pdf_on
+            else "Загрузите PDF на вкладке «Дополнительные источники».",
+        ),
+        forecast_chip(loaded_titles),
+        (
+            "График по ряду",
+            "Агент рисует сохранённый спот Brent, WTI и другие CSV. Числа, которых нет в файле или в ответе, он не дорисовывает.",
+        ),
+    ]
+    parts = [
+        f'<span class="chip" title="{html.escape(hint, quote=True)}">{html.escape(label)}</span>'
+        for label, hint in chips
+    ]
+    st.markdown(f'<div class="chips">{"".join(parts)}</div>', unsafe_allow_html=True)
+
+
+def show_brand() -> None:
+    st.markdown(
+        """
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true"></div>
+          <div>
+            <div class="brand-name">Oil Baron</div>
+            <div class="brand-tag">Нефть и газ</div>
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def show_empty_desk() -> None:
+    st.markdown(
+        """
+        <div class="empty-desk">
+          <p class="kicker">Стол аналитика</p>
+          <h2>Спросите про рынок</h2>
+          <p>Цена, добыча, баланс или свежий отчёт. Агент читает сохранённые ряды и отчёты и рисует график по ним.</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+st.set_page_config(
+    page_title="Oil Baron",
+    page_icon="🛢️",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
 try:
     models = load_llms()
@@ -1486,9 +1934,13 @@ if "system_prompt" not in st.session_state:
     st.session_state.system_prompt = read_system_prompt()
 else:
     # Файл промпта могли обновить, пока вкладка открыта. Подхватываем его,
-    # только если в сессии ещё нет инструкции про график: правку из «Настроек» не затираем.
+    # если в сессии нет нового раздела. Правку из «Настроек», где раздел уже есть, не затираем.
     disk_prompt = read_system_prompt()
-    if "draw_chart" not in st.session_state.system_prompt and "draw_chart" in disk_prompt:
+    session_prompt = st.session_state.system_prompt
+    missing_chart = "draw_chart" not in session_prompt and "draw_chart" in disk_prompt
+    missing_work = "# Как работать" not in session_prompt and "# Как работать" in disk_prompt
+    missing_series = "read_series" not in session_prompt and "read_series" in disk_prompt
+    if missing_chart or missing_work or missing_series:
         st.session_state.system_prompt = disk_prompt
 if "news_sources" not in st.session_state:
     st.session_state.news_sources = news.read_sources()
@@ -1502,166 +1954,6 @@ PAGES = [
     ("models", "Модели"),
     ("settings", "Настройки"),
 ]
-NAV_CSS = """
-<style>
-[data-testid="stSidebar"] .st-key-section_chat button,
-[data-testid="stSidebar"] .st-key-section_news button,
-[data-testid="stSidebar"] .st-key-section_documents button,
-[data-testid="stSidebar"] .st-key-section_settings button,
-[data-testid="stSidebar"] .st-key-session_list button {
-    min-height: 2.75rem;
-    padding: 0.45rem 0.85rem;
-    justify-content: flex-start;
-    border: none !important;
-    border-radius: 0.45rem;
-    background: transparent !important;
-    color: rgba(255, 255, 255, 0.72) !important;
-    box-shadow: none !important;
-}
-[data-testid="stSidebar"] .st-key-session_list button {
-    min-height: 2.15rem;
-    padding: 0.3rem 0.7rem;
-}
-[data-testid="stSidebar"] .st-key-sessions {
-    margin: 0.15rem 0 0.45rem 0.75rem;
-    padding-left: 0.55rem;
-    border-left: 1px solid rgba(255, 255, 255, 0.14);
-}
-[data-testid="stSidebar"] .st-key-session_actions [data-testid="stHorizontalBlock"] {
-    gap: 0.25rem !important;
-    flex-wrap: nowrap !important;
-    align-items: center;
-}
-[data-testid="stSidebar"] .st-key-session_actions button {
-    width: auto !important;
-    min-height: 1.4rem !important;
-    height: 1.4rem !important;
-    padding: 0 0.4rem !important;
-    border-radius: 0.3rem !important;
-}
-[data-testid="stSidebar"] .st-key-session_actions button p {
-    font-size: 0.68rem !important;
-    font-weight: 500 !important;
-    line-height: 1 !important;
-    text-align: center !important;
-    white-space: nowrap !important;
-}
-[data-testid="stSidebar"] .st-key-session_actions button > div {
-    justify-content: center !important;
-    min-height: 0 !important;
-}
-[data-testid="stSidebar"] .st-key-session_actions [data-testid="stElementContainer"] {
-    margin-bottom: 0;
-}
-[data-testid="stSidebar"] .st-key-session_actions [data-testid="stTextInput"] {
-    margin-bottom: 0.3rem;
-}
-[data-testid="stSidebar"] .st-key-section_chat button > div,
-[data-testid="stSidebar"] .st-key-section_news button > div,
-[data-testid="stSidebar"] .st-key-section_documents button > div,
-[data-testid="stSidebar"] .st-key-section_settings button > div,
-[data-testid="stSidebar"] .st-key-session_list button > div {
-    justify-content: flex-start !important;
-    width: 100%;
-}
-[data-testid="stSidebar"] .st-key-section_chat button p,
-[data-testid="stSidebar"] .st-key-section_news button p,
-[data-testid="stSidebar"] .st-key-section_documents button p,
-[data-testid="stSidebar"] .st-key-section_settings button p,
-[data-testid="stSidebar"] .st-key-session_list button p {
-    font-size: 1.05rem;
-    font-weight: 500;
-    text-align: left;
-}
-[data-testid="stSidebar"] .st-key-session_list button p {
-    font-size: 0.95rem;
-}
-[data-testid="stSidebar"] .st-key-section_chat button[kind="primary"],
-[data-testid="stSidebar"] .st-key-section_news button[kind="primary"],
-[data-testid="stSidebar"] .st-key-section_documents button[kind="primary"],
-[data-testid="stSidebar"] .st-key-section_settings button[kind="primary"],
-[data-testid="stSidebar"] .st-key-session_list button[kind="primary"] {
-    background: rgba(255, 255, 255, 0.16) !important;
-    color: #ffffff !important;
-}
-[data-testid="stSidebar"] .st-key-section_chat button[kind="primary"] p,
-[data-testid="stSidebar"] .st-key-section_news button[kind="primary"] p,
-[data-testid="stSidebar"] .st-key-section_documents button[kind="primary"] p,
-[data-testid="stSidebar"] .st-key-section_settings button[kind="primary"] p,
-[data-testid="stSidebar"] .st-key-session_list button[kind="primary"] p {
-    font-weight: 700;
-}
-[data-testid="stSidebar"] .st-key-section_chat button[kind="secondary"]:hover,
-[data-testid="stSidebar"] .st-key-section_news button[kind="secondary"]:hover,
-[data-testid="stSidebar"] .st-key-section_documents button[kind="secondary"]:hover,
-[data-testid="stSidebar"] .st-key-section_settings button[kind="secondary"]:hover,
-[data-testid="stSidebar"] .st-key-session_list button[kind="secondary"]:hover {
-    background: rgba(255, 255, 255, 0.08) !important;
-    color: #ffffff !important;
-}
-[data-testid="stSidebar"] .st-key-section_chat button[kind="primary"]:hover,
-[data-testid="stSidebar"] .st-key-section_news button[kind="primary"]:hover,
-[data-testid="stSidebar"] .st-key-section_documents button[kind="primary"]:hover,
-[data-testid="stSidebar"] .st-key-section_settings button[kind="primary"]:hover,
-[data-testid="stSidebar"] .st-key-session_list button[kind="primary"]:hover {
-    background: rgba(255, 255, 255, 0.22) !important;
-    color: #ffffff !important;
-}
-[data-testid="stSidebar"] .st-key-section_chat button:focus,
-[data-testid="stSidebar"] .st-key-section_news button:focus,
-[data-testid="stSidebar"] .st-key-section_documents button:focus,
-[data-testid="stSidebar"] .st-key-section_settings button:focus,
-[data-testid="stSidebar"] .st-key-session_list button:focus,
-[data-testid="stSidebar"] .st-key-section_chat button:focus-visible,
-[data-testid="stSidebar"] .st-key-section_news button:focus-visible,
-[data-testid="stSidebar"] .st-key-section_documents button:focus-visible,
-[data-testid="stSidebar"] .st-key-section_settings button:focus-visible,
-[data-testid="stSidebar"] .st-key-session_list button:focus-visible {
-    box-shadow: none !important;
-    outline: none;
-}
-[data-testid="stSidebar"] .st-key-section_models button {
-    min-height: 2.75rem;
-    padding: 0.45rem 0.85rem;
-    justify-content: flex-start;
-    border: none !important;
-    border-radius: 0.45rem;
-    background: transparent !important;
-    color: rgba(255, 255, 255, 0.72) !important;
-    box-shadow: none !important;
-}
-[data-testid="stSidebar"] .st-key-section_models button > div {
-    justify-content: flex-start !important;
-    width: 100%;
-}
-[data-testid="stSidebar"] .st-key-section_models button p {
-    font-size: 1.05rem;
-    font-weight: 500;
-    text-align: left;
-}
-[data-testid="stSidebar"] .st-key-section_models button[kind="primary"] {
-    background: rgba(255, 255, 255, 0.16) !important;
-    color: #ffffff !important;
-}
-[data-testid="stSidebar"] .st-key-section_models button[kind="primary"] p {
-    font-weight: 700;
-}
-[data-testid="stSidebar"] .st-key-section_models button[kind="secondary"]:hover {
-    background: rgba(255, 255, 255, 0.08) !important;
-    color: #ffffff !important;
-}
-[data-testid="stSidebar"] .st-key-section_models button[kind="primary"]:hover {
-    background: rgba(255, 255, 255, 0.22) !important;
-    color: #ffffff !important;
-}
-[data-testid="stSidebar"] .st-key-section_models button:focus,
-[data-testid="stSidebar"] .st-key-section_models button:focus-visible {
-    box-shadow: none !important;
-    outline: none;
-}
-</style>
-"""
-
 page_ids = [page_id for page_id, _ in PAGES]
 if st.session_state.get("page") not in page_ids:
     st.session_state.page = page_ids[0]
@@ -1672,12 +1964,14 @@ store = st.session_state.store
 current = active_session(store)
 
 with st.sidebar:
-    st.markdown(NAV_CSS, unsafe_allow_html=True)
+    inject_theme()
+    show_brand()
     with st.container(key="section_chat"):
         chat_label = "Чат  ▾" if st.session_state.sessions_open else "Чат  ▸"
         if st.button(
             chat_label,
             key="nav_chat",
+            icon=":material/forum:",
             width="stretch",
             type="primary" if st.session_state.page == "chat" else "secondary",
         ):
@@ -1734,6 +2028,7 @@ with st.sidebar:
         if st.button(
             "Открытые источники",
             key="nav_news",
+            icon=":material/public:",
             width="stretch",
             type="primary" if st.session_state.page == "news" else "secondary",
         ):
@@ -1743,6 +2038,7 @@ with st.sidebar:
         if st.button(
             "Дополнительные источники",
             key="nav_documents",
+            icon=":material/menu_book:",
             width="stretch",
             type="primary" if st.session_state.page == "documents" else "secondary",
         ):
@@ -1752,6 +2048,7 @@ with st.sidebar:
         if st.button(
             "Модели",
             key="nav_models",
+            icon=":material/monitoring:",
             width="stretch",
             type="primary" if st.session_state.page == "models" else "secondary",
         ):
@@ -1761,6 +2058,7 @@ with st.sidebar:
         if st.button(
             "Настройки",
             key="nav_settings",
+            icon=":material/tune:",
             width="stretch",
             type="primary" if st.session_state.page == "settings" else "secondary",
         ):
@@ -1770,6 +2068,11 @@ with st.sidebar:
 page = st.session_state.page
 
 if page == "settings":
+    page_header(
+        "Кабинет",
+        "Настройки",
+        "Модель для этого чата и инструкции, которые уходят с каждым сообщением.",
+    )
     st.selectbox("Модель", labels, key="model")
     with st.form("system_prompt_form"):
         draft = st.text_area(
@@ -1787,14 +2090,15 @@ if page == "settings":
     st.stop()
 
 if page == "news":
-    st.subheader("Источники новостей")
-    st.caption(
+    page_header(
+        "Источники",
+        "Открытые источники",
         "В режиме чата «Сохранённые источники» агент ищет только на этих сайтах: "
         "в RSS-лентах (самое свежее) и веб-поиском DeepSeek по домену сайта (архив и сайты без RSS). "
         "В режиме «Весь интернет» эти сайты считаются надёжными без проверки, а остальные "
         "проходят фильтр надёжности. "
         "Пустое поле «RSS-лента» заполнится при сохранении, если ленту удастся найти. "
-        "Снимите «Искать», чтобы временно отключить источник."
+        "Снимите «Искать», чтобы временно отключить источник.",
     )
     if not news.web_search_enabled():
         st.warning(
@@ -1868,66 +2172,67 @@ if page == "models":
 
 current = active_session(store)
 
+st.markdown(
+    (
+        '<header class="page-head chat-head">'
+        "<div>"
+        '<p class="kicker">Диалог</p>'
+        f"<h1>{html.escape(current['name'])}</h1>"
+        "</div>"
+        f'<p class="model-pill">{html.escape(st.session_state.model)}</p>'
+        "</header>"
+    ),
+    unsafe_allow_html=True,
+)
+
 # Постоянный `key`: без него идентификатор виджета зависит от параметров,
 # и быстрый второй клик уходит в старый виджет и откатывается.
 # `persist_state="session"` хранит выбор, пока открыта другая вкладка.
-mode_col, clear_col = st.columns([5, 1], vertical_alignment="center")
-with mode_col:
-    search_mode = st.segmented_control(
-        "Поиск",
-        list(SEARCH_MODES),
-        format_func=SEARCH_MODES.get,
-        default="sources",
-        key="search_mode",
-        persist_state="session",
-        required=True,
-        label_visibility="collapsed",
-        help="Где агент ищет новости для ответа. «Весь интернет» отбрасывает ненадёжные сайты.",
-    )
-with clear_col:
-    if st.button("Очистить", width="stretch"):
-        current["messages"] = []
-        write_store(store)
-        st.rerun()
+with st.container(key="chat_toolbar"):
+    mode_col, clear_col = st.columns([5, 1], vertical_alignment="center")
+    with mode_col:
+        search_mode = st.segmented_control(
+            "Поиск",
+            list(SEARCH_MODES),
+            format_func=SEARCH_MODES.get,
+            default="sources",
+            key="search_mode",
+            persist_state="session",
+            required=True,
+            label_visibility="collapsed",
+            help="Где агент ищет новости для ответа. «Весь интернет» отбрасывает ненадёжные сайты.",
+        )
+    with clear_col:
+        if st.button("Очистить", icon=":material/mop:", type="tertiary", width="stretch"):
+            current["messages"] = []
+            write_store(store)
+            st.rerun()
+loaded_models = [card.title for card in forecast.list_models() if card.loaded]
+chat_status(loaded_models)
 if search_mode != "off" and not news.web_search_enabled():
     st.caption(f"Веб-поиск выключен: нет {news.WEB_SEARCH_KEY_ENV} в .env.")
-if documents.tool_enabled():
-    st.caption(
-        "PDF из «Дополнительных источников» агент ищет в любом режиме новостей "
-        "и сам выбирает, сколько фрагментов взять."
-    )
-loaded_models = [card.title for card in forecast.list_models() if card.loaded]
-if loaded_models:
-    st.caption(
-        "Прогноз цены: "
-        + ", ".join(loaded_models)
-        + ". Агент вызывает его сам, когда просят путь цены или эффект изменения добычи."
-    )
-else:
-    st.caption("Прогноз цены выключен, пока на вкладке «Модели» не нажата «Загрузить».")
-st.caption(
-    "График агент рисует сам: цена, добыча, сравнение рядов. "
-    "На нём только числа, которые уже есть в ответе."
-)
+
+if not current["messages"]:
+    show_empty_desk()
 
 for index, message in enumerate(current["messages"]):
     show_saved_message(message, key=f"trace_{current['id']}_{index}")
 
-prompt = st.chat_input("Сообщение")
+prompt = st.chat_input("Спросите про рынок")
 llm = next(model for model in models if model.label == st.session_state.model)
 if not prompt:
     st.stop()
 
 current["messages"].append({"role": "user", "content": prompt})
 write_store(store)
-with st.chat_message("user"):
+with st.chat_message("user", avatar=message_avatar("user")):
     st.markdown(prompt)
 
 if not llm.api_key:
     st.error(f"Укажите {llm.key_env} в .env")
     st.stop()
 
-with st.chat_message("assistant"):
+with st.chat_message("assistant", avatar=message_avatar("assistant")):
     result = run_agent_turn(
         llm,
         request_messages(st.session_state.system_prompt, current["messages"]),

@@ -1,0 +1,369 @@
+/* Цвета боковой панели совпадают с [theme.sidebar] в .streamlit/config.toml.
+   Тема красит виджеты сама. Здесь только то, чего у неё нет в настройках. */
+
+[data-testid="stElementContainer"]:has(style) {
+  display: none !important;
+}
+
+[data-testid="stDecoration"] {
+  display: none;
+}
+
+[data-testid="stHeader"] {
+  background: transparent;
+}
+
+[data-testid="stMainBlockContainer"] {
+  max-width: 1120px;
+  /* Шапка Streamlit прозрачная, кнопка меню сидит в ней. Без этого отступа
+     рубрика на узком экране оказывается под кнопкой. */
+  padding-top: 4.25rem;
+  padding-bottom: 6rem;
+}
+
+.stApp {
+  background:
+    radial-gradient(900px 420px at 0% -10%, rgba(194, 132, 58, 0.09), transparent 55%),
+    #f6f1e8;
+}
+
+/* --- Боковая панель --- */
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.15rem 0.2rem 0.85rem;
+  margin-bottom: 0.35rem;
+  border-bottom: 1px solid rgba(244, 236, 227, 0.12);
+}
+
+.brand-mark {
+  width: 2.35rem;
+  height: 2.35rem;
+  flex: none;
+  border-radius: 0.7rem;
+  background:
+    radial-gradient(circle at 32% 28%, #f6e2b0, #e2b15a 38%, #8a4e16 72%, #3a2414 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 236, 200, 0.35);
+}
+
+.brand-name {
+  font-family: Fraunces, "Iowan Old Style", Palatino, serif;
+  font-size: 1.28rem;
+  font-weight: 560;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  color: #f6efe6;
+}
+
+.brand-tag {
+  margin-top: 0.28rem;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(244, 236, 227, 0.5);
+}
+
+[data-testid="stSidebar"] [class*="st-key-section_"] button,
+[data-testid="stSidebar"] .st-key-session_list button {
+  min-height: 2.45rem;
+  padding: 0.4rem 0.75rem;
+  justify-content: flex-start;
+  border: none !important;
+  border-radius: 0.65rem;
+  background: transparent !important;
+  color: rgba(244, 236, 227, 0.72) !important;
+  box-shadow: none !important;
+}
+
+[data-testid="stSidebar"] .st-key-session_list button {
+  min-height: 2.05rem;
+  padding: 0.28rem 0.7rem;
+}
+
+[data-testid="stSidebar"] [class*="st-key-section_"] button > div,
+[data-testid="stSidebar"] .st-key-session_list button > div {
+  justify-content: flex-start !important;
+  width: 100%;
+  gap: 0.45rem;
+}
+
+[data-testid="stSidebar"] [class*="st-key-section_"] button p,
+[data-testid="stSidebar"] .st-key-session_list button p {
+  font-size: 0.98rem;
+  font-weight: 500;
+  text-align: left;
+}
+
+[data-testid="stSidebar"] .st-key-session_list button p {
+  font-size: 0.9rem;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-testid="stSidebar"] [class*="st-key-section_"] button [data-testid="stIconMaterial"],
+[data-testid="stSidebar"] .st-key-session_list button [data-testid="stIconMaterial"] {
+  color: inherit !important;
+  font-size: 1.15rem;
+}
+
+[data-testid="stSidebar"] [class*="st-key-section_"] button[kind="primary"],
+[data-testid="stSidebar"] .st-key-session_list button[kind="primary"] {
+  background: rgba(226, 177, 90, 0.16) !important;
+  color: #f8f1e6 !important;
+  box-shadow: inset 2px 0 0 #e2b15a !important;
+}
+
+[data-testid="stSidebar"] [class*="st-key-section_"] button[kind="primary"] p,
+[data-testid="stSidebar"] .st-key-session_list button[kind="primary"] p {
+  font-weight: 650;
+}
+
+[data-testid="stSidebar"] [class*="st-key-section_"] button[kind="secondary"]:hover,
+[data-testid="stSidebar"] .st-key-session_list button[kind="secondary"]:hover {
+  background: rgba(244, 236, 227, 0.06) !important;
+  color: #f8f1e6 !important;
+}
+
+[data-testid="stSidebar"] [class*="st-key-section_"] button[kind="primary"]:hover,
+[data-testid="stSidebar"] .st-key-session_list button[kind="primary"]:hover {
+  background: rgba(226, 177, 90, 0.24) !important;
+  color: #fffaf2 !important;
+}
+
+[data-testid="stSidebar"] [class*="st-key-section_"] button:focus,
+[data-testid="stSidebar"] .st-key-session_list button:focus,
+[data-testid="stSidebar"] [class*="st-key-section_"] button:focus-visible,
+[data-testid="stSidebar"] .st-key-session_list button:focus-visible {
+  box-shadow: inset 2px 0 0 #e2b15a !important;
+  outline: none;
+}
+
+[data-testid="stSidebar"] .st-key-sessions {
+  margin: 0.1rem 0 0.55rem 0.35rem;
+  padding-left: 0.55rem;
+  border-left: 1px solid rgba(244, 236, 227, 0.14);
+}
+
+[data-testid="stSidebar"] .st-key-session_list {
+  max-height: 15.5rem;
+  overflow: auto;
+}
+
+[data-testid="stSidebar"] .st-key-section_news {
+  margin-top: 0.35rem;
+}
+
+[data-testid="stSidebar"] .st-key-session_actions [data-testid="stHorizontalBlock"] {
+  gap: 0.3rem !important;
+  flex-wrap: nowrap !important;
+  align-items: center;
+}
+
+[data-testid="stSidebar"] .st-key-session_actions button {
+  width: auto !important;
+  min-height: 1.65rem !important;
+  height: auto !important;
+  padding: 0.18rem 0.42rem !important;
+  border-radius: 0.45rem !important;
+  background: rgba(244, 236, 227, 0.08) !important;
+  color: rgba(244, 236, 227, 0.88) !important;
+  border: 1px solid rgba(244, 236, 227, 0.12) !important;
+  box-shadow: none !important;
+}
+
+[data-testid="stSidebar"] .st-key-session_actions button p {
+  font-size: 0.7rem !important;
+  font-weight: 550 !important;
+  line-height: 1.15 !important;
+  text-align: center !important;
+  white-space: nowrap !important;
+}
+
+[data-testid="stSidebar"] .st-key-session_actions button > div {
+  justify-content: center !important;
+  min-height: 0 !important;
+}
+
+[data-testid="stSidebar"] .st-key-session_actions [data-testid="stElementContainer"] {
+  margin-bottom: 0;
+}
+
+[data-testid="stSidebar"] .st-key-session_actions [data-testid="stTextInput"] {
+  margin-bottom: 0.35rem;
+}
+
+[data-testid="stSidebar"] [data-testid="stCaptionContainer"] {
+  color: rgba(244, 236, 227, 0.48);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 0.68rem;
+}
+
+/* --- Шапка страницы и метки чата --- */
+
+.page-head {
+  margin: 0 0 0.85rem;
+}
+
+.page-head .kicker,
+.empty-desk .kicker {
+  margin: 0;
+  font-size: 0.72rem;
+  font-weight: 650;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #7c4a16;
+}
+
+.page-head h1 {
+  margin: 0.18rem 0 0 !important;
+  font-size: 1.9rem !important;
+  line-height: 1.12 !important;
+  letter-spacing: -0.03em;
+}
+
+.page-head .lead {
+  margin: 0.55rem 0 0;
+  max-width: 68ch;
+  color: rgba(28, 23, 18, 0.72);
+  font-size: 0.98rem;
+  line-height: 1.5;
+}
+
+.chat-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 0.75rem 1rem;
+}
+
+.model-pill {
+  margin: 0 0 0.15rem;
+  padding: 0.32rem 0.7rem;
+  border-radius: 999px;
+  background: #fffdf8;
+  border: 1px solid #e0d3c0;
+  font-size: 0.8rem;
+  color: #5c4630;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .st-key-chat_toolbar [data-testid="stHorizontalBlock"] {
+    flex-wrap: wrap !important;
+    row-gap: 0.35rem;
+  }
+
+  .st-key-chat_toolbar [data-testid="stColumn"] {
+    width: 100% !important;
+    flex: 1 1 100% !important;
+  }
+
+  /* Три режима не входят в одну строку телефона. Делим ряд поровну,
+     подпись переносится внутри кнопки. */
+  .st-key-chat_toolbar [data-testid="stButtonGroup"] [role="radiogroup"] {
+    width: 100% !important;
+  }
+
+  .st-key-chat_toolbar [role="radio"] {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    width: auto !important;
+    height: auto !important;
+    white-space: normal !important;
+    padding: 0.4rem 0.35rem !important;
+  }
+
+  .st-key-chat_toolbar [role="radio"] p {
+    white-space: normal !important;
+    font-size: 0.78rem !important;
+    line-height: 1.2 !important;
+    text-align: center !important;
+  }
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.15rem 0 0.9rem;
+}
+
+.chip {
+  padding: 0.26rem 0.65rem;
+  border-radius: 999px;
+  background: #fffdf8;
+  border: 1px solid #e0d3c0;
+  color: #5c4630;
+  font-size: 0.8rem;
+  line-height: 1.35;
+}
+
+.empty-desk {
+  margin: 1.4rem 0 0.4rem;
+  padding: 1.35rem 1.4rem 1.25rem;
+  max-width: 38rem;
+  border-radius: 1.05rem;
+  background:
+    linear-gradient(180deg, rgba(255, 253, 248, 0.9), rgba(255, 253, 248, 0.45)),
+    #efe6d8;
+  border: 1px solid #e0d3c0;
+}
+
+.empty-desk h2 {
+  margin: 0.3rem 0 0.35rem !important;
+  font-size: 1.65rem !important;
+  letter-spacing: -0.03em;
+}
+
+.empty-desk p {
+  margin: 0;
+  max-width: 58ch;
+  color: rgba(28, 23, 18, 0.75);
+  line-height: 1.5;
+}
+
+/* Длинный ответ читается колонкой, график и таблица остаются на всю ширину. */
+[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] {
+  line-height: 1.55;
+}
+
+[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] p,
+[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] li,
+[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] h1,
+[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] h2,
+[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] h3,
+[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] h4 {
+  max-width: 72ch;
+}
+
+[data-testid="stChatMessage"] {
+  background: transparent !important;
+  padding: 0.2rem 0 0.65rem;
+}
+
+[data-testid="stChatMessageAvatarCustom"] {
+  background: #efe6d8 !important;
+  border: 1px solid #e0d3c0;
+  color: #7c4a16 !important;
+}
+
+[data-testid="stChatMessageAvatarCustom"] [data-testid="stIconMaterial"] {
+  color: #7c4a16 !important;
+}
+
+[data-testid="stExpander"] details {
+  background: #fffdf8;
+  border-color: #e0d3c0 !important;
+  border-radius: 0.85rem !important;
+}
+
+[data-testid="stBottom"] > div {
+  background: linear-gradient(to top, #f6f1e8 78%, rgba(246, 241, 232, 0));
+}

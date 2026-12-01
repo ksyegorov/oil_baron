@@ -67,6 +67,10 @@ MIN_HORIZON = 1
 MAX_HORIZON = 18
 # Мировая добыча около 100 млн барр./сут. Больше 15 — уже не сценарий, а опечатка.
 MAX_SHOCK = 15.0
+# Как у графика: четыре ряда и не длиннее 72 точек. Дневной год сюда не влезает.
+SERIES_READ_MAX = 4
+SERIES_WINDOW_MAX = 72
+SERIES_WINDOW_DEFAULT = 12
 # Средняя длина месяца. Ею запас в миллионах баррелей переводится в млн барр./сут.
 DAYS_PER_MONTH = 365.25 / 12
 MAX_UPLOAD_BYTES = 5_000_000
@@ -343,6 +347,238 @@ def result_json(result: dict) -> str:
     return json.dumps(result, ensure_ascii=False)
 
 
+def dataset_listing() -> str:
+    """Короткая строка для описания функции: id, название, единица, конец ряда."""
+    items = list_datasets()
+    if not items:
+        return "сохранённых рядов нет."
+    return "; ".join(
+        f"{item['id']} — {item['title']}, {item['unit']}, {item['start'][:7]}—{item['end'][:7]}"
+        for item in items
+    )
+
+
+def read_series(dataset_ids, last_months: int | None = SERIES_WINDOW_DEFAULT) -> dict:
+    """Отдаёт хвост сохранённого CSV. Файл не скачивается и снимок модели не меняется.
+
+    Ожидаемый отказ — поле `error`, как у прогноза: агент пересказывает его,
+    а не получает обрыв ответа.
+    """
+    ids, error = _dataset_ids(dataset_ids)
+    if error:
+        return {"error": error}
+    months, error = _last_months(last_months)
+    if error:
+        return {"error": error}
+    windows = []
+    for dataset_id in ids:
+        try:
+            windows.append(_window(dataset_id, months))
+        except ValueError as exc:
+            return {"error": _with_known_ids(str(exc))}
+    short = [item["title"] for item in windows if item["rows"] < months]
+    note = (
+        "Сохранённый CSV, заново не скачивался. "
+        "Конец ряда — последняя опубликованная точка, не сегодняшний день. "
+        "Если одного показателя в списке два id, для ответа бери тот, у которого конец позже. "
+        "Для графика вызови draw_chart с этими dataset_id и тем же last_months: точки не копируй."
+    )
+    if short:
+        note = (
+            "В ряде меньше запрошенных месяцев, отдано всё, что есть: "
+            + ", ".join(short)
+            + ". "
+            + note
+        )
+    return {"last_months": months, "series": windows, "note": note}
+
+
+def series_tool(listing: str | None = None) -> dict:
+    """Описание `read_series` для модели. Список id собирается в момент запроса."""
+    catalog = listing if listing is not None else dataset_listing()
+    return {
+        "type": "function",
+        "function": {
+            "name": "read_series",
+            "description": (
+                "Читает сохранённый месячный CSV: спот, запасы или ряд со вкладки «Модели». "
+                "Ничего не скачивает и в новостях не ищет. "
+                "Вызывай, когда нужна цифра или таблица этого ряда, а график не просили. "
+                "Если просят нарисовать Brent, WTI, запасы или другой сохранённый ряд — "
+                "не эту функцию, а draw_chart с dataset_id и last_months. "
+                "Конец ряда — последняя точка файла. Недостающий месяц из новости не дописывай. "
+                "Если одного показателя два id, бери тот, у которого позже конец. "
+                f"Сейчас есть: {catalog}"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "dataset_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": 'От 1 до 4 id, например ["brent-spot", "wti-spot"].',
+                    },
+                    "last_months": {
+                        "type": "integer",
+                        "description": (
+                            f"Сколько последних месяцев отдать. Для года — {SERIES_WINDOW_DEFAULT}. "
+                            f"От 2 до {SERIES_WINDOW_MAX}."
+                        ),
+                    },
+                },
+                "required": ["dataset_ids"],
+            },
+        },
+    }
+
+
+def attach_chart_series(arguments: dict) -> tuple[dict, list[dict]]:
+    """Подставляет точки из CSV, если в ряду указан dataset_id.
+
+    Ряд без dataset_id не трогает: его точки по-прежнему те, что прислала модель.
+    Ошибка чтения — словарь с `error`, график тогда не строится.
+    """
+    if not isinstance(arguments, dict) or arguments.get("_broken") or arguments.get("error"):
+        return arguments, []
+    raw = arguments.get("series")
+    if isinstance(raw, dict):
+        items = [raw]
+    elif isinstance(raw, list):
+        items = list(raw)
+    else:
+        return arguments, []
+    if not any(_dataset_id_of(item) for item in items):
+        return arguments, []
+    filled = []
+    windows = []
+    units = []
+    for item in items:
+        dataset_id = _dataset_id_of(item)
+        if not dataset_id:
+            filled.append(item)
+            continue
+        months, error = _last_months(_series_months(item, arguments))
+        if error:
+            return {"error": error}, []
+        try:
+            window = _window(dataset_id, months)
+        except ValueError as exc:
+            return {"error": _with_known_ids(str(exc))}, []
+        filled.append(
+            {
+                "name": _text_name(item.get("name") if isinstance(item, dict) else "", window["title"]),
+                "points": window["points"],
+            }
+        )
+        windows.append(window)
+        units.append(window["unit"])
+    known_units = {unit for unit in units if unit}
+    if len(known_units) > 1:
+        return {"error": "У сохранённых рядов разные единицы. Разнеси их по разным графикам."}, []
+    result = dict(arguments)
+    result["series"] = filled
+    if not str(result.get("unit") or "").strip() and len(known_units) == 1:
+        result["unit"] = next(iter(known_units))
+    if windows and all(_dataset_id_of(item) for item in items):
+        result["source"] = _short_source(windows)
+    elif windows and not str(result.get("source") or "").strip():
+        result["source"] = _short_source(windows)
+    return result, windows
+
+
+def _dataset_ids(raw) -> tuple[list[str], str]:
+    if isinstance(raw, str):
+        raw = [part.strip() for part in raw.split(",") if part.strip()] or [raw]
+    if not isinstance(raw, list) or not raw:
+        return [], "Нужен хотя бы один id ряда, например brent-spot."
+    if len(raw) > SERIES_READ_MAX:
+        return [], f"За раз не больше {SERIES_READ_MAX} рядов."
+    ids = []
+    for item in raw:
+        dataset_id = str(item or "").strip()
+        if not dataset_id:
+            return [], "Пустой id ряда."
+        ids.append(dataset_id)
+    if len(ids) != len(set(ids)):
+        return [], "Один и тот же ряд указан дважды."
+    return ids, ""
+
+
+def _last_months(raw) -> tuple[int, str]:
+    """Сколько месяцев взять с конца. Пустое значение — год. Меньше двух точек линию не держат."""
+    if raw is None or raw == "":
+        return SERIES_WINDOW_DEFAULT, ""
+    # bool — подкласс int, иначе True стало бы горизонтом в один месяц.
+    if isinstance(raw, bool):
+        return 0, "last_months должен быть целым числом месяцев."
+    try:
+        months = int(raw)
+    except (TypeError, ValueError):
+        return 0, "last_months должен быть целым числом месяцев."
+    if not 2 <= months <= SERIES_WINDOW_MAX:
+        return 0, f"Можно взять от 2 до {SERIES_WINDOW_MAX} месяцев."
+    return months, ""
+
+
+def _window(dataset_id: str, last_months: int) -> dict:
+    record = _dataset_record(dataset_id)
+    series = load_series(dataset_id)
+    window = series.iloc[-last_months:]
+    points = [
+        {"x": timestamp.strftime("%Y-%m"), "y": _point_value(value)}
+        for timestamp, value in window.items()
+    ]
+    return {
+        "id": dataset_id,
+        "title": record["title"],
+        "unit": record.get("unit") or "",
+        "source": record.get("source") or "",
+        "start": window.index.min().strftime("%Y-%m"),
+        "end": window.index.max().strftime("%Y-%m"),
+        "rows": len(points),
+        "points": points,
+    }
+
+
+def _point_value(value) -> float | int:
+    number = round(float(value), 4)
+    if number.is_integer() and abs(number) < 10**12:
+        return int(number)
+    return number
+
+
+def _dataset_id_of(item) -> str:
+    if not isinstance(item, dict):
+        return ""
+    return str(item.get("dataset_id") or "").strip()
+
+
+def _series_months(item, arguments: dict):
+    if isinstance(item, dict) and item.get("last_months") not in (None, ""):
+        return item.get("last_months")
+    return arguments.get("last_months", SERIES_WINDOW_DEFAULT)
+
+
+def _text_name(value, fallback: str) -> str:
+    name = " ".join(str(value or "").split())
+    return name or fallback
+
+
+def _short_source(windows: list[dict]) -> str:
+    bits = []
+    for item in windows:
+        origin = item["source"].split(".")[0].strip() or "сохранённый CSV"
+        bits.append(f"{item['title']}, {item['start']}—{item['end']} ({origin})")
+    return "; ".join(bits)
+
+
+def _with_known_ids(message: str) -> str:
+    known = ", ".join(item["id"] for item in list_datasets())
+    if not known:
+        return message
+    return f"{message} Есть ряды: {known}."
+
+
 def forecast_tool() -> dict:
     """Описание `forecast_price` для модели в формате OpenAI tools."""
     loaded = [card for card in list_models() if card.loaded]
@@ -369,8 +605,9 @@ def forecast_tool() -> dict:
                 "или оценить диапазон при изменении добычи. "
                 "Примеры: «спрогнозируй цену Brent на 3 месяца», "
                 "«оцени диапазон цен при сокращении добычи на 1 млн барр./сут». "
-                "Путь цены без шока — ARIMA, сглаживание или Chronos; можно вызвать несколько и показать расхождение, "
-                "усреднять нельзя. У Chronos полоса — квантили 10% и 90%, не интервал 95%. "
+                "Путь цены без шока — одна модель: ARIMA, сглаживание или Chronos. "
+                "Вторую вызывай только если пользователь просит сравнить модели; усреднять нельзя. "
+                "У Chronos полоса — квантили 10% и 90%, не интервал 95%. "
                 "Шок добычи — только модель баланса: "
                 "supply_change_mbd отрицательный, если добычу сокращают. "
                 "Цифры, интервал и оговорку бери только из ответа. "

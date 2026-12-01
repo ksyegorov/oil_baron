@@ -1,0 +1,32 @@
+# Палитра виджетов. То, чего тема не умеет (меню, шапка, метки), — в ui.css.
+# Светлая страница: длинные отчёты читаются на бумаге. Тёмная панель — только рама.
+
+[client]
+toolbarMode = "minimal"
+
+[theme]
+base = "light"
+primaryColor = "#7c4a16"
+backgroundColor = "#f6f1e8"
+secondaryBackgroundColor = "#efe6d8"
+textColor = "#1c1712"
+linkColor = "#8a4b12"
+borderColor = "#e0d3c0"
+codeTextColor = "#3f3428"
+codeBackgroundColor = "#f3ebdf"
+baseRadius = "0.75rem"
+buttonRadius = "0.6rem"
+showWidgetBorder = true
+font = "Source Sans 3:https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;500;600;700&display=swap"
+headingFont = "Fraunces:https://fonts.googleapis.com/css2?family=Fraunces:wght@500;600&display=swap"
+codeFont = "IBM Plex Mono:https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap"
+headingFontSizes = ["1.9rem", "1.4rem", "1.15rem", "1.05rem", "1rem", "0.95rem"]
+headingFontWeights = [600, 600, 600, 600, 600, 600]
+
+[theme.sidebar]
+backgroundColor = "#161210"
+secondaryBackgroundColor = "#241c17"
+textColor = "#f4ece3"
+primaryColor = "#e2b15a"
+borderColor = "#3d3128"
+linkColor = "#f0d29a"
