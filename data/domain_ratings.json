@@ -14,6 +14,11 @@
     "reason": "Информагентство АК&М, отраслевые данные",
     "rated": "2026-11-30"
   },
+  "anews.az": {
+    "reliable": false,
+    "reason": "малоизвестное новостное, нет уверенности",
+    "rated": "2026-12-01"
+  },
   "aninews.in": {
     "reliable": true,
     "reason": "информационное агентство с редакцией",
@@ -33,6 +38,11 @@
     "reliable": false,
     "reason": "неизвестный инвестиционный фонд, нет данных",
     "rated": "2026-11-30"
+  },
+  "bcs-express.ru": {
+    "reliable": false,
+    "reason": "брокерский сайт, аналитика брокера",
+    "rated": "2026-12-01"
   },
   "bingx.io": {
     "reliable": false,
@@ -63,6 +73,11 @@
     "reliable": false,
     "reason": "неизвестный сайт-агрегатор",
     "rated": "2026-11-30"
+  },
+  "btcc.com": {
+    "reliable": false,
+    "reason": "криптобиржа и её блог",
+    "rated": "2026-12-01"
   },
   "business-standard.com": {
     "reliable": true,
@@ -153,6 +168,11 @@
     "reliable": true,
     "reason": "репозиторий университета, научные публикации",
     "rated": "2026-11-30"
+  },
+  "elitetrader.ru": {
+    "reliable": false,
+    "reason": "форум трейдеров, пользовательский контент",
+    "rated": "2026-12-01"
   },
   "en.infomaxai.com": {
     "reliable": false,
@@ -249,6 +269,11 @@
     "reason": "новостной таблоид без отраслевой экспертизы",
     "rated": "2026-11-30"
   },
+  "for-ex.news": {
+    "reliable": false,
+    "reason": "сомнительный форекс-новостной сайт",
+    "rated": "2026-12-01"
+  },
   "formosadeportiva.com.ar": {
     "reliable": false,
     "reason": "спортивное СМИ, не по теме",
@@ -339,6 +364,11 @@
     "reason": "неизвестный сайт",
     "rated": "2026-11-30"
   },
+  "investing.com": {
+    "reliable": true,
+    "reason": "крупное финансовое СМИ с редакцией",
+    "rated": "2026-12-01"
+  },
   "irishtimes.com": {
     "reliable": true,
     "reason": "деловое СМИ с редакцией",
@@ -348,6 +378,11 @@
     "reliable": false,
     "reason": "неизвестный сайт, нет данных",
     "rated": "2026-11-30"
+  },
+  "journalarta.com": {
+    "reliable": false,
+    "reason": "неизвестный сайт, нет данных",
+    "rated": "2026-12-01"
   },
   "kardamow.com": {
     "reliable": false,
@@ -388,6 +423,16 @@
     "reliable": false,
     "reason": "ИИ-контент, нет редакции",
     "rated": "2026-11-30"
+  },
+  "marinecraft.my": {
+    "reliable": false,
+    "reason": "неизвестный сайт, не по теме",
+    "rated": "2026-12-01"
+  },
+  "marketview.pro": {
+    "reliable": false,
+    "reason": "неизвестный аналитический сайт-однодневка",
+    "rated": "2026-12-01"
   },
   "media.az": {
     "reliable": false,
@@ -433,6 +478,11 @@
     "reliable": true,
     "reason": "деловое СМИ NDTV с редакцией",
     "rated": "2026-11-30"
+  },
+  "netdania.com": {
+    "reliable": true,
+    "reason": "известный поставщик рыночных данных",
+    "rated": "2026-12-01"
   },
   "newindianexpress.com": {
     "reliable": true,
@@ -509,6 +559,11 @@
     "reason": "Общественно-политический журнал, не отраслевой",
     "rated": "2026-11-30"
   },
+  "profinance.ru": {
+    "reliable": true,
+    "reason": "отраслевое агентство финансовых новостей",
+    "rated": "2026-12-01"
+  },
   "profit.pakistantoday.com.pk": {
     "reliable": true,
     "reason": "деловой раздел газеты с редакцией",
@@ -543,6 +598,11 @@
     "reliable": true,
     "reason": "крупное деловое СМИ с редакцией",
     "rated": "2026-11-30"
+  },
+  "sadanews.ps": {
+    "reliable": false,
+    "reason": "малоизвестное местное новостное агентство",
+    "rated": "2026-12-01"
   },
   "sankcii.lursoft.lv": {
     "reliable": true,
