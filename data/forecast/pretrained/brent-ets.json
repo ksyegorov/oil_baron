@@ -24,5 +24,7 @@
       "sha256": "d64d1734e276f432be8f6127ff61f66695a49f57c994ef3a7963c77897a9dbc3"
     }
   ],
-  "sample_start": "2010-01-01"
+  "sample_start": "2010-01-01",
+  "knowledge_date": "2026-10-31",
+  "knowledge_note": "Последний день окна обучения trained_through."
 }

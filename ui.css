@@ -254,6 +254,10 @@
   white-space: nowrap;
 }
 
+.cutoff-pill {
+  color: #8a3b12;
+}
+
 @media (max-width: 640px) {
   .st-key-chat_toolbar [data-testid="stHorizontalBlock"] {
     flex-wrap: wrap !important;

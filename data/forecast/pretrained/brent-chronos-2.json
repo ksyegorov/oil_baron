@@ -18,5 +18,7 @@
   "method_note": "Chronos-2 small — более новая нейросеть того же семейства, энкодер на 28 млн параметров. Её тоже учили на чужих рядах. По этому споту Brent она не дообучалась и выдаёт квантили на запрошенный горизонт.",
   "nobs": 202,
   "trained_from": "2010-01",
-  "trained_through": "2026-10"
+  "trained_through": "2026-10",
+  "knowledge_date": "2025-12-03",
+  "knowledge_note": "Дата коммита model.safetensors на Hugging Face (5108440, Add model). Проверено 2026-12-01."
 }

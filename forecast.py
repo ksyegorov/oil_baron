@@ -48,6 +48,8 @@ import statsmodels.api as sm
 from statsmodels.tsa.arima.model import ARIMA
 from statsmodels.tsa.statespace.exponential_smoothing import ExponentialSmoothing
 
+import cutoff_gate
+
 ROOT = Path(__file__).resolve().parent
 FORECAST_DIR = ROOT / "data" / "forecast"
 SERIES_DIR = FORECAST_DIR / "series"
@@ -92,7 +94,9 @@ KIND_LABELS = {
     "eia": "свежий спот EIA",
     "futures": "фьючерс",
     "upload": "загруженный CSV",
+    "agent": "скачано агентом",
 }
+AGENT_FETCH_MAX_BYTES = 20_000_000
 
 # Публичные файлы EIA Petroleum Navigator. Ключ API не нужен: это те же ряды,
 # что у витрины EIA, просто таблицей. Ключ жил бы в .env и без него вкладка молчала бы.
@@ -307,6 +311,7 @@ def forecast_price(
     model_id: str,
     horizon_months: int,
     supply_change_mbd: float | None = None,
+    until: date | None = None,
 ) -> dict:
     """Считает сценарий загруженной модели. Ожидаемые отказы — поле `error`, не исключение.
 
@@ -320,6 +325,8 @@ def forecast_price(
         artifact = _read_artifact(model_id)
     except KeyError:
         return {"error": f"Модели {model_id} нет в списке."}
+    if until is not None:
+        return _forecast_at_cutoff(artifact, model_id, horizon_months, supply_change_mbd, until)
     if model_id not in read_state()["loaded"]:
         return {
             "error": (
@@ -358,7 +365,11 @@ def dataset_listing() -> str:
     )
 
 
-def read_series(dataset_ids, last_months: int | None = SERIES_WINDOW_DEFAULT) -> dict:
+def read_series(
+    dataset_ids,
+    last_months: int | None = SERIES_WINDOW_DEFAULT,
+    until: date | None = None,
+) -> dict:
     """Отдаёт хвост сохранённого CSV. Файл не скачивается и снимок модели не меняется.
 
     Ожидаемый отказ — поле `error`, как у прогноза: агент пересказывает его,
@@ -373,7 +384,7 @@ def read_series(dataset_ids, last_months: int | None = SERIES_WINDOW_DEFAULT) ->
     windows = []
     for dataset_id in ids:
         try:
-            windows.append(_window(dataset_id, months))
+            windows.append(_window(dataset_id, months, until=until))
         except ValueError as exc:
             return {"error": _with_known_ids(str(exc))}
     short = [item["title"] for item in windows if item["rows"] < months]
@@ -432,7 +443,9 @@ def series_tool(listing: str | None = None) -> dict:
     }
 
 
-def attach_chart_series(arguments: dict) -> tuple[dict, list[dict]]:
+def attach_chart_series(
+    arguments: dict, until: date | None = None
+) -> tuple[dict, list[dict]]:
     """Подставляет точки из CSV, если в ряду указан dataset_id.
 
     Ряд без dataset_id не трогает: его точки по-прежнему те, что прислала модель.
@@ -461,7 +474,7 @@ def attach_chart_series(arguments: dict) -> tuple[dict, list[dict]]:
         if error:
             return {"error": error}, []
         try:
-            window = _window(dataset_id, months)
+            window = _window(dataset_id, months, until=until)
         except ValueError as exc:
             return {"error": _with_known_ids(str(exc))}, []
         filled.append(
@@ -520,9 +533,15 @@ def _last_months(raw) -> tuple[int, str]:
     return months, ""
 
 
-def _window(dataset_id: str, last_months: int) -> dict:
+def _window(dataset_id: str, last_months: int, until: date | None = None) -> dict:
     record = _dataset_record(dataset_id)
     series = load_series(dataset_id)
+    if until is not None and not record.get("as_of"):
+        raise ValueError(f"У ряда «{record['title']}» нет даты снимка as_of.")
+    if until is not None:
+        series = cutoff_gate.clip_series_index(series, until)
+    if series.empty:
+        raise ValueError(f"Ряд «{record['title']}» пуст после обрезки по отсечке.")
     window = series.iloc[-last_months:]
     points = [
         {"x": timestamp.strftime("%Y-%m"), "y": _point_value(value)}
@@ -533,6 +552,7 @@ def _window(dataset_id: str, last_months: int) -> dict:
         "title": record["title"],
         "unit": record.get("unit") or "",
         "source": record.get("source") or "",
+        "as_of": record.get("as_of") or "",
         "start": window.index.min().strftime("%Y-%m"),
         "end": window.index.max().strftime("%Y-%m"),
         "rows": len(points),
@@ -727,6 +747,7 @@ def train(dataset_id: str, method: str, title: str) -> ModelCard:
         "unit": record.get("unit") or "USD/барр",
         "inputs": [{"id": dataset_id, "sha256": _sha(Path(record["path"]))} ],
         "sample_start": _month_start(fitted["trained_from"]),
+        "knowledge_date": _knowledge_iso(fitted["trained_through"]),
     }
     _write_json(TRAINED_DIR / f"{artifact['id']}.json", artifact)
     return _card(artifact, loaded=False)
@@ -796,6 +817,7 @@ def download_builtin() -> None:
             "rows": int(len(series)),
             "start": series.index.min().strftime("%Y-%m-%d"),
             "end": series.index.max().strftime("%Y-%m-%d"),
+            "as_of": date.today().isoformat(),
         }
     _write_json(SERIES_CATALOG, catalog)
 
@@ -834,6 +856,7 @@ def build_pretrained() -> list[str]:
             "unit": unit,
             "inputs": inputs,
             "sample_start": SAMPLE_START,
+            "knowledge_date": _knowledge_iso(fitted["trained_through"]),
         }
         _write_json(PRETRAINED_DIR / f"{spec['id']}.json", artifact)
         written.append(spec["id"])
@@ -841,9 +864,23 @@ def build_pretrained() -> list[str]:
 
 
 def _neural_manifest(spec: dict) -> dict:
-    """Указатель на карточку Hugging Face. Весов здесь нет: их качает «Загрузить»."""
+    """Указатель на карточку Hugging Face. Весов здесь нет: их качает «Загрузить».
+
+    Дата весов не вычисляется: она уже записана в JSON прошлым прогоном.
+    Пересборка манифеста её сохраняет, а не придумывает заново.
+    """
     series = _estimation_sample(load_series(spec["series_id"]))
     record = _dataset_record(spec["series_id"])
+    previous_path = PRETRAINED_DIR / f"{spec['id']}.json"
+    previous = {}
+    if previous_path.is_file():
+        previous = json.loads(previous_path.read_text(encoding="utf-8"))
+    knowledge = previous.get("knowledge_date") or ""
+    if not cutoff_gate.knowledge_end(knowledge):
+        raise ValueError(
+            f"В {previous_path.name} нет knowledge_date. "
+            "Это дата файла весов на Hugging Face, её нужно записать в JSON вручную."
+        )
     return {
         "id": spec["id"],
         "title": spec["title"],
@@ -857,6 +894,8 @@ def _neural_manifest(spec: dict) -> dict:
         "hf_id": spec["hf_id"],
         "parameters": spec["parameters"],
         "method_note": spec["method_note"],
+        "knowledge_date": cutoff_gate.knowledge_end(knowledge).isoformat(),
+        "knowledge_note": previous.get("knowledge_note") or "",
         **_window_fields(series),
     }
 
@@ -908,6 +947,111 @@ def fit_ets(series: pd.Series) -> dict:
         "method_note": (
             "Экспоненциальное сглаживание с трендом (Холт). "
             f"Вес уровня {level:.2f}, вес тренда {slope:.2f}: чем ближе вес уровня к 1, тем сильнее последний месяц."
+        ),
+    }
+
+
+def _forecast_at_cutoff(
+    artifact: dict,
+    model_id: str,
+    horizon: int,
+    supply_change_mbd: float | None,
+    until: date,
+) -> dict:
+    """Считает прогноз так, будто сегодня `until`.
+
+    Статистические модели заново оцениваются на обрезанном ряду: сохранённые
+    коэффициенты видели будущее. Нейросеть не переобучается, поэтому её
+    пускает только `knowledge_date` из JSON — дата весов, записанная в файл.
+    """
+    if model_id not in read_state()["loaded"]:
+        return {
+            "error": (
+                f"Модель «{artifact['title']}» не загружена. "
+                "На вкладке «Модели» нажмите «Загрузить». Цифр прогноза нет."
+            )
+        }
+    knowledge = cutoff_gate.knowledge_end(artifact.get("knowledge_date"))
+    if knowledge is None:
+        return {"error": f"В файле модели «{artifact['title']}» нет knowledge_date."}
+    shock, omitted, error = _shock_argument(artifact, supply_change_mbd)
+    if error:
+        return {"error": error}
+    try:
+        horizon = int(horizon)
+    except (TypeError, ValueError):
+        return {"error": "Горизонт должен быть целым числом месяцев."}
+    if not MIN_HORIZON <= horizon <= MAX_HORIZON:
+        return {"error": f"Горизонт должен быть от {MIN_HORIZON} до {MAX_HORIZON} месяцев."}
+    if artifact.get("method") in NEURAL_METHODS:
+        if knowledge > until:
+            return {"error": "Дата весов нейросети позже отсечки сессии."}
+        clipped = {**artifact, "series_until": until.isoformat()}
+        try:
+            result = _forecast_chronos(clipped, horizon)
+        except ValueError as exc:
+            return {"error": str(exc)}
+        result["knowledge_date"] = knowledge.isoformat()
+        return result
+    try:
+        live = _live_artifact(artifact, until)
+        trained = cutoff_gate.knowledge_end(live.get("trained_through"))
+        if trained is None or trained > until:
+            return {"error": "После обучения на обрезанном ряду дата знаний не попала в отсечку."}
+        live["series_until"] = until.isoformat()
+        live["knowledge_date"] = trained.isoformat()
+        result = compute(live, horizon, shock, shock_omitted=omitted)
+    except ValueError as exc:
+        return {"error": str(exc)}
+    result["knowledge_date"] = live["knowledge_date"]
+    return result
+
+
+def _live_artifact(artifact: dict, until: date) -> dict:
+    method = artifact["method"]
+    if method == "regression":
+        merged = {**artifact, **fit_balance_until(until)}
+        return merged
+    series_id = artifact.get("series_id") or artifact["inputs"][0]["id"]
+    series = cutoff_gate.clip_series_index(load_series(series_id), until).asfreq("MS")
+    sample = _estimation_sample(series)
+    if len(sample) < MIN_MONTHS:
+        raise ValueError(f"После отсечки в ряде меньше {MIN_MONTHS} месяцев для обучения.")
+    if method == "arima":
+        merged = {**artifact, **fit_arima(sample)}
+    elif method == "ets":
+        merged = {**artifact, **fit_ets(sample)}
+    else:
+        raise ValueError(f"Метод {method} не поддержан в проверочном режиме.")
+    merged["inputs"] = artifact.get("inputs") or [{"id": series_id}]
+    return merged
+
+
+def fit_balance_until(until: date) -> dict:
+    price = cutoff_gate.clip_series_index(load_series("brent-spot"), until)
+    stocks = cutoff_gate.clip_series_index(load_series("us-crude-stocks"), until)
+    balance = stocks.diff() / 1000.0 / DAYS_PER_MONTH
+    frame = pd.concat({"change": price.diff(), "balance": balance}, axis=1).dropna()
+    frame = frame[frame.index >= pd.Timestamp(SAMPLE_START)]
+    if len(frame) < MIN_MONTHS:
+        raise ValueError(f"Для регрессии нужно хотя бы {MIN_MONTHS} общих месяцев до {until}.")
+    names = ["const", "balance"]
+    fitted = sm.OLS(frame["change"], sm.add_constant(frame["balance"])).fit()
+    cov = fitted.cov_params().loc[names, names]
+    return {
+        "method": "regression",
+        "params": {name: round(float(fitted.params[name]), 6) for name in names},
+        "pvalues": {name: round(float(fitted.pvalues[name]), 4) for name in names},
+        "cov": [[round(float(value), 8) for value in row] for row in cov.values],
+        "mse": round(float(fitted.mse_resid), 6),
+        "rsquared": round(float(fitted.rsquared), 4),
+        "nobs": int(fitted.nobs),
+        "mean_abs_balance": round(float(frame["balance"].abs().mean()), 4),
+        "trained_from": frame.index.min().strftime("%Y-%m"),
+        "trained_through": frame.index.max().strftime("%Y-%m"),
+        "method_note": (
+            "Δцены = константа + наклон × изменение баланса, млн барр./сут. "
+            "Баланс посчитан из месячного изменения коммерческих запасов нефти США."
         ),
     }
 
@@ -1027,8 +1171,8 @@ def _chronos_pipeline(hf_id: str):
     return pipeline
 
 
-def _forecast_chronos(artifact: dict, horizon: int) -> dict:
-    series = _model_series(artifact)
+def _forecast_chronos(artifact: dict, horizon: int, until: date | None = None) -> dict:
+    series = _model_series(artifact, until=until)
     hf_id = artifact.get("hf_id")
     if not hf_id:
         raise ValueError(f"В файле модели «{artifact['title']}» нет карточки Hugging Face.")
@@ -1223,9 +1367,13 @@ def _ets_result(artifact: dict):
         return model.filter(params)
 
 
-def _model_series(artifact: dict) -> pd.Series:
+def _model_series(artifact: dict, until: date | None = None) -> pd.Series:
     price_id = artifact["inputs"][0]["id"]
     series = load_series(price_id)
+    if until is None and artifact.get("series_until"):
+        until = cutoff_gate.parse_cutoff(artifact.get("series_until"))
+    if until is not None:
+        series = cutoff_gate.clip_series_index(series, until)
     start = artifact.get("sample_start")
     if start:
         series = series[series.index >= pd.Timestamp(start)]
@@ -1291,6 +1439,7 @@ def _envelope(
         "supply_change_mbd": supply_change_mbd,
         "source": source,
         "points": points,
+        "knowledge_date": artifact.get("knowledge_date") or "",
         "interpretation": interpretation,
         "limits": limits,
     }
@@ -1442,6 +1591,14 @@ def _dataset_record(dataset_id: str) -> dict:
     raise ValueError(f"Ряда {dataset_id} нет.")
 
 
+def _knowledge_iso(month_or_date: str) -> str:
+    """Последний день окна обучения. `YYYY-MM` закрывает весь месяц."""
+    end = cutoff_gate.knowledge_end(month_or_date)
+    if end is None:
+        raise ValueError(f"Не разобрать дату знаний: {month_or_date}")
+    return end.isoformat()
+
+
 def _write_dataset(
     dataset_id: str,
     title: str,
@@ -1450,6 +1607,7 @@ def _write_dataset(
     kind: str,
     source: str,
     folder: Path,
+    as_of: str | None = None,
 ) -> dict:
     filename = dataset_id + ".csv"
     path = folder / filename
@@ -1464,6 +1622,7 @@ def _write_dataset(
         "rows": int(len(series)),
         "start": series.index.min().strftime("%Y-%m-%d"),
         "end": series.index.max().strftime("%Y-%m-%d"),
+        "as_of": as_of or date.today().isoformat(),
     }
     _write_json(folder / f"{dataset_id}.json", record)
     record["path"] = path
@@ -1676,6 +1835,135 @@ def _write_text(path: Path, text: str) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(path)
+
+
+def _fetch_url_allowed(url: str) -> None:
+    """Пускает только публичный http(s). Внутренние адреса и редиректы запрещены."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlparse
+
+    parsed = urlparse(url.strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Разрешены только ссылки http и https.")
+    host = parsed.hostname.lower()
+    try:
+        addresses = {item[4][0] for item in socket.getaddrinfo(host, None)}
+    except socket.gaierror as exc:
+        raise ValueError(f"Адрес {host} не открывается.") from exc
+    for raw in addresses:
+        ip = ipaddress.ip_address(raw)
+        if not ip.is_global:
+            raise ValueError("Локальные и внутренние адреса запрещены.")
+
+
+def _download_limited(url: str) -> bytes:
+    """Качает не больше лимита и не следует редиректам: редирект мог бы увести внутрь сети."""
+    _fetch_url_allowed(url)
+    try:
+        response = requests.get(
+            url,
+            timeout=60,
+            stream=True,
+            allow_redirects=False,
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+    except requests.RequestException as exc:
+        raise ValueError(f"Не удалось скачать {url}: {exc}") from exc
+    if 300 <= response.status_code < 400:
+        response.close()
+        raise ValueError("Ссылка с редиректом не скачивается.")
+    try:
+        response.raise_for_status()
+        chunks = []
+        total = 0
+        for chunk in response.iter_content(64 * 1024):
+            total += len(chunk)
+            if total > AGENT_FETCH_MAX_BYTES:
+                raise ValueError("Файл больше 20 МБ.")
+            chunks.append(chunk)
+    finally:
+        response.close()
+    return b"".join(chunks)
+
+
+def agent_fetch_dataset(
+    source: str,
+    identifier: str,
+    title: str,
+    unit: str,
+    until: date,
+) -> dict:
+    """Скачивает ряд для агента в проверочном режиме. Обрезка — по `until`."""
+    source = (source or "").strip().lower()
+    identifier = (identifier or "").strip()
+    title = (title or "").strip() or identifier or "Ряд агента"
+    unit = (unit or "").strip() or "ед."
+    if not identifier and source != "csv_url":
+        return {"error": "Не указан id, тикер или ссылка."}
+    try:
+        if source == "eia":
+            code = identifier[:-4] if identifier.lower().endswith(".xls") else identifier
+            if not code.lower().endswith("m"):
+                code += "m"
+            url = f"https://www.eia.gov/dnav/pet/hist_xls/{code}.xls"
+            raw = _download_limited(url)
+            tmp = CACHE_DIR / "_agent_eia.xls"
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            tmp.write_bytes(raw)
+            try:
+                series, _ = _parse_eia_xls(tmp)
+            finally:
+                tmp.unlink(missing_ok=True)
+        elif source == "fred":
+            frame = _read_table(
+                _download_limited(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={identifier}")
+            )
+            series = _series_from_frame(
+                frame,
+                frame.columns[_guess_date_column(frame)],
+                frame.columns[_guess_value_column(frame)],
+            )
+        elif source == "yahoo":
+            series = _download_futures(identifier)
+        elif source == "csv_url":
+            frame = _read_table(_download_limited(identifier))
+            series = _series_from_frame(
+                frame,
+                frame.columns[_guess_date_column(frame)],
+                frame.columns[_guess_value_column(frame)],
+            )
+        else:
+            return {"error": f"Источник «{source}» не поддерживается: eia, fred, yahoo, csv_url."}
+    except Exception as exc:
+        return {"error": str(exc)}
+    series = cutoff_gate.clip_series_index(_to_monthly(series), until)
+    if series.empty:
+        return {"error": "После обрезки по отсечке ряд пуст."}
+    dataset_id = "agent-" + uuid.uuid4().hex[:8]
+    _write_dataset(
+        dataset_id=dataset_id,
+        title=title,
+        series=series,
+        unit=unit,
+        kind="agent",
+        source=f"Скачано агентом ({source}) на отсечку {until.isoformat()}.",
+        folder=UPLOADS_DIR,
+        as_of=until.isoformat(),
+    )
+    months = min(SERIES_WINDOW_DEFAULT, len(series))
+    window = _window(dataset_id, max(2, months), until=until)
+    return {
+        "dataset_id": dataset_id,
+        "title": title,
+        "unit": unit,
+        "rows": window["rows"],
+        "start": window["start"],
+        "end": window["end"],
+        "points": window["points"],
+        "as_of": until.isoformat(),
+        "note": "Ряд сохранён. Для графика вызови draw_chart с этим dataset_id.",
+    }
 
 
 def main(argv: list[str]) -> None:

@@ -21,7 +21,7 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
@@ -158,7 +158,13 @@ def discover_feed(url: str) -> str:
 
 
 def search(
-    sources: list[Source], query: str, days: int = DEFAULT_DAYS, scope: str = "sources"
+    sources: list[Source],
+    query: str,
+    days: int = DEFAULT_DAYS,
+    scope: str = "sources",
+    *,
+    until: date | None = None,
+    backtest: bool = False,
 ) -> dict:
     """Ищет новости за последние `days` дней в RSS и веб-поиском.
 
@@ -170,12 +176,23 @@ def search(
     enabled = [source for source in sources if source.enabled]
     query = query.strip() or DEFAULT_QUERY
     days = max(1, days)
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    web_search = _internet_search if scope == "internet" else _web_search
+    if until is not None:
+        until_dt = datetime.combine(until, datetime.max.time(), tzinfo=timezone.utc)
+        window_start = until_dt - timedelta(days=days)
+        cutoff = window_start
+        end_cutoff = until_dt
+    else:
+        end_cutoff = datetime.now(timezone.utc)
+        cutoff = end_cutoff - timedelta(days=days)
+    if scope == "internet":
+        web_search = _internet_search_backtest if backtest else _internet_search
+    else:
+        web_search = _web_search
     web_limit = INTERNET_LIMIT if scope == "internet" else WEB_LIMIT
     with ThreadPoolExecutor(max_workers=2) as pool:
-        rss = pool.submit(_rss_search, enabled, query, cutoff)
-        web = pool.submit(web_search, enabled, query, cutoff)
+        window_end = end_cutoff if until is not None else None
+        rss = pool.submit(_rss_search, enabled, query, cutoff, window_end)
+        web = pool.submit(web_search, enabled, query, cutoff, window_end)
         rss_items, rss_errors = rss.result()
         web_items, web_errors, rejected = web.result()
     return {
@@ -271,15 +288,22 @@ def search_result_json(result: dict) -> str:
 _cache: dict[str, tuple[float, list[NewsItem]]] = {}
 
 
-def _rss_search(sources: list[Source], query: str, cutoff: datetime) -> tuple[list, list]:
+def _rss_search(
+    sources: list[Source],
+    query: str,
+    cutoff: datetime,
+    end_cutoff: datetime | None = None,
+) -> tuple[list, list]:
     with_feed = [source for source in sources if source.feed_url]
     with ThreadPoolExecutor(max_workers=8) as pool:
         loaded = list(pool.map(_load_safely, with_feed))
+    # Без верхней границы (обычный режим) новость без даты остаётся: у части лент её нет.
+    # В проверочном режиме границы две, и без даты материал не проходит.
     items = [
         item
         for found, _ in loaded
         for item in found
-        if item.published is None or item.published >= cutoff
+        if _in_window(item.published, cutoff, end_cutoff)
     ]
     errors = [
         {"source": source.name, "error": error}
@@ -356,7 +380,12 @@ def _has(stem: str, words: list[str]) -> bool:
 # Веб-поиск DeepSeek.
 
 
-def _web_search(sources: list[Source], query: str, cutoff: datetime) -> tuple[list, list, list]:
+def _web_search(
+    sources: list[Source],
+    query: str,
+    cutoff: datetime,
+    end_cutoff: datetime | None = None,
+) -> tuple[list, list, list]:
     """Ищет по доменам источников через Search API и сортирует по `rerank_score`.
 
     Без ключа канал молча выключен, агент остаётся с RSS.
@@ -365,7 +394,7 @@ def _web_search(sources: list[Source], query: str, cutoff: datetime) -> tuple[li
     domains = sorted({_domain(source.url) for source in sources})
     if not (api_key and domains):
         return [], [], []
-    queries = _web_queries(query, domains, cutoff)
+    queries = _web_queries(query, domains, cutoff, end_cutoff)
     with ThreadPoolExecutor(max_workers=8) as pool:
         answers = list(
             pool.map(lambda text: _web_request(text, api_key, WEB_RESULTS_PER_QUERY), queries)
@@ -376,11 +405,18 @@ def _web_search(sources: list[Source], query: str, cutoff: datetime) -> tuple[li
     for result in _by_relevance(results):
         source = _source_for(result.get("url", ""), sources)
         if source:
-            items.append(_web_item(source.name, result, "веб-поиск"))
+            item = _web_item(source.name, result, "веб-поиск")
+            if _in_window(item.published, cutoff, end_cutoff):
+                items.append(item)
     return items, _web_errors(errors), []
 
 
-def _internet_search(sources: list[Source], query: str, cutoff: datetime) -> tuple[list, list, list]:
+def _internet_search(
+    sources: list[Source],
+    query: str,
+    cutoff: datetime,
+    end_cutoff: datetime | None = None,
+) -> tuple[list, list, list]:
     """Ищет по всему интернету и оставляет только сайты, прошедшие фильтр надёжности.
 
     Возвращает найденное, ошибки и отброшенные домены с причиной.
@@ -389,7 +425,7 @@ def _internet_search(sources: list[Source], query: str, cutoff: datetime) -> tup
     if not api_key:
         return [], [], []
     keywords = _shorten(query.strip(), WEB_KEYWORDS_LIMIT)
-    text = f"{keywords} after:{cutoff:%Y-%m-%d} lang:{WEB_LANGUAGES}"
+    text = _internet_query(keywords, cutoff, end_cutoff)
     results, error = _web_request(text, api_key, INTERNET_RESULTS)
     trusted = {_domain(source.url) for source in sources}
     verdicts = reliability.judge(sorted({_domain(r.get("url", "")) for r in results}), trusted)
@@ -399,13 +435,64 @@ def _internet_search(sources: list[Source], query: str, cutoff: datetime) -> tup
         if verdicts[domain].reliable:
             source = _source_for(result.get("url", ""), sources)
             name = source.name if source else (result.get("site_name") or domain)
-            items.append(_web_item(name, result, "интернет"))
+            item = _web_item(name, result, "интернет")
+            if _in_window(item.published, cutoff, end_cutoff):
+                items.append(item)
     rejected = [
         {"domain": domain, "reason": verdict.reason}
         for domain, verdict in sorted(verdicts.items())
         if not verdict.reliable
     ]
     return items, _web_errors([error] if error else []), rejected
+
+
+def _internet_search_backtest(
+    sources: list[Source],
+    query: str,
+    cutoff: datetime,
+    end_cutoff: datetime | None = None,
+) -> tuple[list, list, list]:
+    """Интернет в проверочном режиме: без оценки доменов LLM."""
+    api_key = os.environ.get(WEB_SEARCH_KEY_ENV, "")
+    if not api_key:
+        return [], [], []
+    keywords = _shorten(query.strip(), WEB_KEYWORDS_LIMIT)
+    text = _internet_query(keywords, cutoff, end_cutoff)
+    results, error = _web_request(text, api_key, INTERNET_RESULTS)
+    trusted = {_domain(source.url) for source in sources}
+    domains = sorted({_domain(r.get("url", "")) for r in results if r.get("url")})
+    verdicts = reliability.judge_rules_only(domains, trusted)
+    items = []
+    for result in _by_relevance(results):
+        domain = _domain(result.get("url", ""))
+        if verdicts.get(domain) and verdicts[domain].reliable:
+            source = _source_for(result.get("url", ""), sources)
+            name = source.name if source else (result.get("site_name") or domain)
+            item = _web_item(name, result, "интернет")
+            if _in_window(item.published, cutoff, end_cutoff):
+                items.append(item)
+    rejected = [
+        {"domain": domain, "reason": verdict.reason}
+        for domain, verdict in sorted(verdicts.items())
+        if not verdict.reliable
+    ]
+    return items, _web_errors([error] if error else []), rejected
+
+
+def _in_window(published: datetime | None, start: datetime, end: datetime | None) -> bool:
+    """`end is None` — обычный режим: материал без даты остаётся. Иначе даты обязательны."""
+    if published is None:
+        return end is None
+    if published < start:
+        return False
+    return end is None or published <= end
+
+
+def _internet_query(keywords: str, cutoff: datetime, end: datetime | None) -> str:
+    text = f"{keywords} after:{cutoff:%Y-%m-%d}"
+    if end is not None:
+        text += f" before:{end:%Y-%m-%d}"
+    return f"{text} lang:{WEB_LANGUAGES}"
 
 
 def _by_relevance(results: list[dict]) -> list[dict]:
@@ -416,10 +503,15 @@ def _web_errors(errors: list[str]) -> list[dict]:
     return [{"source": WEB_SEARCH_NAME, "error": error} for error in errors]
 
 
-def _web_queries(query: str, domains: list[str], cutoff: datetime) -> list[str]:
+def _web_queries(
+    query: str, domains: list[str], cutoff: datetime, end: datetime | None = None
+) -> list[str]:
     """Раскладывает домены по запросам вида `слова after:дата lang:ru,en site:a OR site:b`."""
     keywords = _shorten(query.strip(), WEB_KEYWORDS_LIMIT)
-    base = f"{keywords} after:{cutoff:%Y-%m-%d} lang:{WEB_LANGUAGES}"
+    base = f"{keywords} after:{cutoff:%Y-%m-%d}"
+    if end is not None:
+        base += f" before:{end:%Y-%m-%d}"
+    base += f" lang:{WEB_LANGUAGES}"
     queries: list[str] = []
     group: list[str] = []
     for domain in domains:

@@ -18,5 +18,7 @@
   "method_note": "Chronos-Bolt tiny — готовая нейросеть Amazon, энкодер-декодер T5, 9 млн параметров. Её учили на чужих рядах, не на нефти. Здесь она видит только месячный спот Brent с 2010 года и сразу выдаёт квантили, без дообучения.",
   "nobs": 202,
   "trained_from": "2010-01",
-  "trained_through": "2026-10"
+  "trained_through": "2026-10",
+  "knowledge_date": "2024-11-13",
+  "knowledge_note": "Дата коммита model.safetensors на Hugging Face (6904c2c, initial commit). Проверено 2026-12-01."
 }

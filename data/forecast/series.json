@@ -7,7 +7,8 @@
     "source": "EIA, Europe Brent Spot Price FOB (Dollars per Barrel), ряд RBRTE. Месячные значения из публичного файла Petroleum Navigator. Снимок 2026-12-01 для предобученных моделей. Кнопки «скачать свежий» его не перезаписывают.",
     "rows": 474,
     "start": "1987-05-01",
-    "end": "2026-10-01"
+    "end": "2026-10-01",
+    "as_of": "2026-12-01"
   },
   "wti-spot": {
     "title": "WTI, спот",
@@ -17,7 +18,8 @@
     "source": "EIA, Cushing, OK WTI Spot Price FOB (Dollars per Barrel), ряд RWTC. Месячные значения из публичного файла Petroleum Navigator. Снимок 2026-12-01 для предобученных моделей. Кнопки «скачать свежий» его не перезаписывают.",
     "rows": 490,
     "start": "1986-01-01",
-    "end": "2026-10-01"
+    "end": "2026-10-01",
+    "as_of": "2026-12-01"
   },
   "us-crude-stocks": {
     "title": "Запасы нефти США",
@@ -27,6 +29,7 @@
     "source": "EIA, U.S. Ending Stocks of Crude Oil (Thousand Barrels), ряд MCRSTUS1. Месячные значения из публичного файла Petroleum Navigator. Снимок 2026-12-01 для предобученных моделей. Кнопки «скачать свежий» его не перезаписывают.",
     "rows": 261,
     "start": "2005-01-01",
-    "end": "2026-09-01"
+    "end": "2026-09-01",
+    "as_of": "2026-12-01"
   }
 }

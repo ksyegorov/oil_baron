@@ -8,6 +8,7 @@
       "enabled": true,
       "pages": 96,
       "added": "2026-11-30",
+      "published": "2026-10-13",
       "source_url": "https://www.opec.org/assets/assetdb/momr-october-2026.pdf"
     },
     {
@@ -17,6 +18,7 @@
       "enabled": true,
       "pages": 58,
       "added": "2026-11-30",
+      "published": "2026-11-09",
       "source_url": "https://www.eia.gov/outlooks/steo/archives/nov26.pdf"
     },
     {
@@ -26,6 +28,7 @@
       "enabled": true,
       "pages": 519,
       "added": "2026-11-30",
+      "published": "2025-11-11",
       "source_url": "https://www.iea.org/reports/world-energy-outlook-2025"
     }
   ]

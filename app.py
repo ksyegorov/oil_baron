@@ -3,7 +3,7 @@ import json
 import os
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 from openai import OpenAI
 
 import charts
+import cutoff_gate
 import documents
 import forecast
 import news
@@ -21,6 +22,7 @@ load_dotenv()
 
 ROOT = Path(__file__).resolve().parent
 PROMPT_PATH = ROOT / "data" / "system_prompt.md"
+BACKTEST_PROMPT_PATH = ROOT / "data" / "backtest_prompt.md"
 SESSIONS_PATH = ROOT / "data" / "sessions.json"
 UI_CSS_PATH = ROOT / "ui.css"
 
@@ -32,6 +34,7 @@ class LLM:
     key_env: str
     api_key: str
     model: str
+    knowledge_cutoff: str = ""
 
 
 def load_llms() -> list[LLM]:
@@ -42,11 +45,12 @@ def load_llms() -> list[LLM]:
         if not line or line.startswith("#"):
             continue
         parts = [part.strip() for part in line.split("|")]
-        if len(parts) != 4:
+        if len(parts) not in (4, 5):
             raise ValueError(
-                "Каждая строка LLMS: название | base_url | переменная с ключом | модель"
+                "Каждая строка LLMS: название | base_url | переменная с ключом | модель [| cut-off]"
             )
-        label, base_url, key_env, model = parts
+        label, base_url, key_env, model = parts[:4]
+        knowledge_cutoff = parts[4] if len(parts) > 4 else ""
         models.append(
             LLM(
                 label=label,
@@ -54,11 +58,24 @@ def load_llms() -> list[LLM]:
                 key_env=key_env,
                 api_key=os.environ.get(key_env, ""),
                 model=model,
+                knowledge_cutoff=knowledge_cutoff,
             )
         )
     if not models:
         raise ValueError("Список LLMS пуст. Добавьте хотя бы одну модель в .env.")
     return models
+
+
+def llm_cutoff_date(llm: LLM) -> date | None:
+    if not llm.knowledge_cutoff.strip():
+        return None
+    return cutoff_gate.parse_llm_cutoff(llm.knowledge_cutoff)
+
+
+def read_backtest_prompt(cutoff: date) -> str:
+    if not BACKTEST_PROMPT_PATH.is_file():
+        return f"Проверочный режим: сегодня {cutoff.isoformat()}."
+    return BACKTEST_PROMPT_PATH.read_text(encoding="utf-8").replace("{cutoff}", cutoff.isoformat())
 
 
 def read_system_prompt() -> str:
@@ -107,6 +124,7 @@ def add_session(store: dict) -> dict:
         "id": uuid.uuid4().hex,
         "name": default_session_name([item["name"] for item in store["sessions"]]),
         "messages": [],
+        "cutoff": None,
     }
     store["sessions"].insert(0, session)
     store["active_id"] = session["id"]
@@ -131,7 +149,9 @@ def delete_session(store: dict, session_id: str) -> None:
         store["active_id"] = store["sessions"][0]["id"]
 
 
-def request_messages(system_prompt: str, history: list[dict]) -> list[dict]:
+def request_messages(
+    system_prompt: str, history: list[dict], cutoff: date | None = None
+) -> list[dict]:
     """Собирает запрос к API: системный промпт и реплики чата.
 
     Из истории берётся только роль и текст. Поле `trace` нужно человеку,
@@ -142,6 +162,8 @@ def request_messages(system_prompt: str, history: list[dict]) -> list[dict]:
     """
     messages: list[dict] = []
     text = system_prompt.strip()
+    if cutoff is not None:
+        text = f"{text}\n\n{read_backtest_prompt(cutoff)}".strip() if text else read_backtest_prompt(cutoff)
     if text:
         messages.append({"role": "system", "content": text})
     for message in history:
@@ -189,6 +211,7 @@ REVIEW_PROMPT = """Ты проверяешь, отвечает ли готовы
 # новостей — это больше десятка платных запросов к Search API. Поэтому лимит
 # на весь ответ. Поиск по PDF и прогноз цены локальные и в этот счётчик не входят.
 MAX_SEARCHES = 6
+MAX_AGENT_FETCHES = 2
 SEARCH_LIMIT_NOTE = json.dumps(
     {"error": "Лимит поисков на один ответ исчерпан. Отвечай по уже найденному."},
     ensure_ascii=False,
@@ -220,6 +243,7 @@ class TurnResult:
     answer: str
     trace: list[dict]
     error: str = ""
+    needs: list[dict] | None = None
 
 
 # Шаг в `trace` — обычный dict, он же пишется в sessions.json.
@@ -260,7 +284,13 @@ def result_step(result: dict, content: str) -> dict:
     return step
 
 
-def reply(llm: LLM, messages: list[dict], sources: list[news.Source], mode: str):
+def reply(
+    llm: LLM,
+    messages: list[dict],
+    sources: list[news.Source],
+    mode: str,
+    cutoff: date | None = None,
+):
     """Отдаёт события одного ответа: текст, куски рассуждения и шаги хода работы.
 
     Три вида событий нельзя склеивать в одну строку, иначе ход работы снова
@@ -283,8 +313,10 @@ def reply(llm: LLM, messages: list[dict], sources: list[news.Source], mode: str)
     """
     client = OpenAI(api_key=llm.api_key, base_url=llm.base_url)
     enabled = [source for source in sources if source.enabled]
-    tools = agent_tools(enabled, mode)
+    tools = agent_tools(enabled, mode, cutoff)
     searches = 0
+    fetches = 0
+    needs: list[dict] = []
     charts_drawn = 0
     retried = False
     # Текст раундов в том виде, в каком его видит чат. Нужен проверке.
@@ -308,12 +340,33 @@ def reply(llm: LLM, messages: list[dict], sources: list[news.Source], mode: str)
             messages.append(tool_call_message(calls, reasoning))
             for call in calls:
                 # Ответ нужен на каждый вызов, иначе API отклонит следующий запрос.
-                content = yield from run_tool(call, enabled, mode, searches, charts_drawn)
+                tool_name = call.get("name") or "search_news"
+                content = yield from run_tool(
+                    call,
+                    enabled,
+                    mode,
+                    searches,
+                    charts_drawn,
+                    cutoff=cutoff,
+                    fetches=fetches,
+                    needs=needs,
+                )
                 # Прогноз, поиск по PDF и график не ходят в платный Search API.
-                if (call.get("name") or "search_news") == "search_news":
+                if tool_name == "search_news":
                     searches += 1
-                if call.get("name") == "draw_chart" and _chart_was_shown(content):
+                if tool_name == "fetch_dataset" and cutoff is not None:
+                    fetches += 1
+                if tool_name == "draw_chart" and _chart_was_shown(content):
                     charts_drawn += 1
+                gate = cutoff_gate.admit(
+                    tool_name,
+                    content,
+                    cutoff,
+                    published_by_doc=documents.published_map(),
+                )
+                if gate.trace:
+                    yield gate.trace
+                content = gate.content
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
             continue
         # Вызов пришёл текстом, когда функции уже выключены. Поиск не повторяем:
@@ -332,10 +385,14 @@ def reply(llm: LLM, messages: list[dict], sources: list[news.Source], mode: str)
                 return
             parts.append(prose)
         yield from guard_answer(client, llm, messages, parts)
+        if needs:
+            yield {"kind": "needs", "items": needs}
         return
 
 
-def agent_tools(enabled: list[news.Source], mode: str) -> list[dict]:
+def agent_tools(
+    enabled: list[news.Source], mode: str, cutoff: date | None = None
+) -> list[dict]:
     """Новости, отчёты, ряды, прогноз и график. Пустой список значит «инструментов нет»."""
     tools: list[dict] = []
     news_tool = search_tools(enabled, mode)
@@ -352,7 +409,113 @@ def agent_tools(enabled: list[news.Source], mode: str) -> list[dict]:
     # График тоже всегда. Свои точки рисуются как есть. dataset_id читает
     # уже сохранённый CSV и ничего не скачивает.
     tools.append(charts.chart_tool(listing))
+    if cutoff is not None:
+        tools.append(_fetch_dataset_tool())
+        tools.append(_request_resource_tool())
     return tools
+
+
+def _fetch_dataset_tool() -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": "fetch_dataset",
+            "description": (
+                "Скачать ряд для проверочного режима. source: eia (код RBRTEm и т.п.), "
+                "fred (id ряда), yahoo (тикер CL=F), csv_url (полная ссылка на CSV). "
+                "Не больше двух раз за ответ."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "source": {"type": "string", "enum": ["eia", "fred", "yahoo", "csv_url"]},
+                    "id": {"type": "string", "description": "Код EIA, id FRED, тикер или URL CSV"},
+                    "title": {"type": "string"},
+                    "unit": {"type": "string"},
+                },
+                "required": ["source", "id"],
+            },
+        },
+    }
+
+
+def _request_resource_tool() -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": "request_resource",
+            "description": (
+                "Сообщить, чего не хватает для честного ответа в проверочном режиме."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["llm", "data", "model", "document", "source"],
+                    },
+                    "what": {"type": "string"},
+                    "why": {"type": "string"},
+                },
+                "required": ["kind", "what", "why"],
+            },
+        },
+    }
+
+
+def fetch_dataset_call(call: dict, cutoff: date, fetches: int):
+    yield {
+        "kind": "call",
+        "title": "Вызов fetch_dataset",
+        "name": "fetch_dataset",
+        "arguments": call.get("arguments") or "",
+        "text": "Скачивание ряда",
+    }
+    if fetches >= MAX_AGENT_FETCHES:
+        content = json.dumps(
+            {"error": f"Лимит скачиваний на ответ — {MAX_AGENT_FETCHES}."},
+            ensure_ascii=False,
+        )
+        yield {"kind": "result", "title": "Ряд не скачан: лимит", "content": content}
+        return content
+    try:
+        arguments = json.loads(call.get("arguments") or "{}")
+    except json.JSONDecodeError:
+        arguments = {}
+    result = forecast.agent_fetch_dataset(
+        str(arguments.get("source") or ""),
+        str(arguments.get("id") or ""),
+        str(arguments.get("title") or ""),
+        str(arguments.get("unit") or ""),
+        cutoff,
+    )
+    content = json.dumps(result, ensure_ascii=False)
+    title = "Ряд скачан" if not result.get("error") else "Ряд не скачан"
+    yield {"kind": "result", "title": title, "content": content}
+    return content
+
+
+def request_resource_call(call: dict, needs: list[dict]):
+    try:
+        arguments = json.loads(call.get("arguments") or "{}")
+    except json.JSONDecodeError:
+        arguments = {}
+    item = {
+        "kind": str(arguments.get("kind") or "").strip(),
+        "what": str(arguments.get("what") or "").strip(),
+        "why": str(arguments.get("why") or "").strip(),
+    }
+    yield {
+        "kind": "call",
+        "title": "Вызов request_resource",
+        "name": "request_resource",
+        "arguments": call.get("arguments") or "",
+        "text": item.get("what") or "Запрос ресурса",
+    }
+    needs.append(item)
+    content = json.dumps({"recorded": True, **item}, ensure_ascii=False)
+    yield {"kind": "result", "title": "Запрос записан", "content": content}
+    return content
 
 
 def _chart_was_shown(content: str) -> bool:
@@ -364,17 +527,31 @@ def _chart_was_shown(content: str) -> bool:
     return isinstance(data, dict) and bool(data.get("shown"))
 
 
-def run_tool(call: dict, enabled: list[news.Source], mode: str, searches: int, charts_drawn: int = 0):
+def run_tool(
+    call: dict,
+    enabled: list[news.Source],
+    mode: str,
+    searches: int,
+    charts_drawn: int = 0,
+    *,
+    cutoff: date | None = None,
+    fetches: int = 0,
+    needs: list[dict] | None = None,
+):
     """Выполняет один вызов и отдаёт шаги хода работы. Возвращает JSON для модели."""
     name = call["name"]
     if name == "search_documents":
-        return (yield from document_tool(call))
+        return (yield from document_tool(call, cutoff=cutoff))
     if name == "forecast_price":
-        return (yield from forecast_call(call))
+        return (yield from forecast_call(call, cutoff=cutoff))
     if name == "read_series":
-        return (yield from series_call(call))
+        return (yield from series_call(call, cutoff=cutoff))
     if name == "draw_chart":
-        return (yield from chart_call(call, charts_drawn))
+        return (yield from chart_call(call, charts_drawn, cutoff=cutoff))
+    if name == "fetch_dataset" and cutoff is not None:
+        return (yield from fetch_dataset_call(call, cutoff, fetches))
+    if name == "request_resource" and cutoff is not None:
+        return (yield from request_resource_call(call, needs or []))
     if name and name != "search_news":
         yield {
             "kind": "note",
@@ -387,7 +564,14 @@ def run_tool(call: dict, enabled: list[news.Source], mode: str, searches: int, c
     query, days = search_arguments(call)
     yield call_step(call, mode, query, days)
     if searches < MAX_SEARCHES and mode != "off":
-        result = news.search(enabled, query, days, mode)
+        result = news.search(
+            enabled,
+            query,
+            days,
+            mode,
+            until=cutoff,
+            backtest=cutoff is not None,
+        )
         content = news.search_result_json(result)
         yield result_step(result, content)
         return content
@@ -400,7 +584,7 @@ def run_tool(call: dict, enabled: list[news.Source], mode: str, searches: int, c
     return content
 
 
-def document_tool(call: dict):
+def document_tool(call: dict, cutoff: date | None = None):
     query, k = document_arguments(call)
     yield {
         "kind": "call",
@@ -418,7 +602,7 @@ def document_tool(call: dict):
                 "title": "База отчётов",
                 "text": "Размер чанка или состав файлов изменился. База пересчитывается локально.",
             }
-        result = documents.search(query, k)
+        result = documents.search(query, k, until=cutoff)
         content = documents.search_result_json(result)
     except Exception as exc:
         content = json.dumps({"error": str(exc)}, ensure_ascii=False)
@@ -716,7 +900,7 @@ def forecast_arguments(call: dict) -> tuple[str, int, float | str | None]:
         return model_id, horizon, raw
 
 
-def forecast_call(call: dict):
+def forecast_call(call: dict, cutoff: date | None = None):
     model_id, horizon, shock = forecast_arguments(call)
     yield {
         "kind": "call",
@@ -729,7 +913,7 @@ def forecast_call(call: dict):
         "text": "Прогноз цены",
     }
     try:
-        result = forecast.forecast_price(model_id, horizon, shock)
+        result = forecast.forecast_price(model_id, horizon, shock, until=cutoff)
     except Exception as exc:
         result = {"error": str(exc)}
     content = forecast.result_json(result)
@@ -753,9 +937,9 @@ def chart_arguments(call: dict) -> dict:
     return arguments
 
 
-def chart_call(call: dict, drawn: int):
+def chart_call(call: dict, drawn: int, cutoff: date | None = None):
     arguments = chart_arguments(call)
-    arguments, windows = forecast.attach_chart_series(arguments)
+    arguments, windows = forecast.attach_chart_series(arguments, until=cutoff)
     step = {
         "kind": "call",
         "title": "Вызов draw_chart",
@@ -799,6 +983,7 @@ def chart_call(call: dict, drawn: int):
                 "title": item["title"],
                 "unit": item["unit"],
                 "source": item["source"],
+                "as_of": item.get("as_of") or "",
                 "start": item["start"],
                 "end": item["end"],
                 "points": item["points"],
@@ -835,7 +1020,7 @@ def series_arguments(call: dict) -> tuple[object, object]:
     return dataset_ids, arguments.get("last_months", forecast.SERIES_WINDOW_DEFAULT)
 
 
-def series_call(call: dict):
+def series_call(call: dict, cutoff: date | None = None):
     dataset_ids, months = series_arguments(call)
     yield {
         "kind": "call",
@@ -850,7 +1035,7 @@ def series_call(call: dict):
         result = {"error": "Аргументы не JSON. Нужны dataset_ids и, если окно не год, last_months."}
     else:
         try:
-            result = forecast.read_series(dataset_ids, months)
+            result = forecast.read_series(dataset_ids, months, until=cutoff)
         except Exception as exc:
             result = {"error": str(exc)}
     content = forecast.result_json(result)
@@ -940,6 +1125,11 @@ def show_step(step: dict, *, key: str | None = None) -> None:
                     st.markdown(draft)
             return
         st.markdown(step.get("text") or "")
+        return
+    if kind == "gate":
+        st.markdown(f"**{step.get('title') or 'Сторож отсечки'}**")
+        if step.get("text"):
+            st.markdown(step["text"])
         return
     if kind == "call":
         show_call(step)
@@ -1209,6 +1399,16 @@ def legacy_trace(content: str) -> tuple[list[dict], str]:
         rest = tail
 
 
+def show_needs(items: list[dict] | None) -> None:
+    if not items:
+        return
+    with st.expander("Агенту не хватает", expanded=False):
+        for row in items:
+            st.markdown(
+                f"**{row.get('kind', '?')}** — {row.get('what', '')}\n\n{row.get('why', '')}"
+            )
+
+
 def show_saved_message(message: dict, *, key: str) -> None:
     content = message.get("content") or ""
     trace = list(message.get("trace") or [])
@@ -1223,11 +1423,18 @@ def show_saved_message(message: dict, *, key: str) -> None:
                 show_trace(trace, key=key)
         for chart_index, chart in enumerate(message_charts(trace)):
             show_chart(chart, key=f"{key}_chart_{chart_index}")
+        show_needs(message.get("needs"))
         if content:
             st.markdown(content)
 
 
-def run_agent_turn(llm: LLM, history: list[dict], sources: list[news.Source], mode: str) -> TurnResult:
+def run_agent_turn(
+    llm: LLM,
+    history: list[dict],
+    sources: list[news.Source],
+    mode: str,
+    cutoff: date | None = None,
+) -> TurnResult:
     """Рисует ход работы над ответом и возвращает то, что нужно сохранить.
 
     Блок перерисовывается целиком: так он совпадает с блоком у уже сохранённого
@@ -1238,6 +1445,7 @@ def run_agent_turn(llm: LLM, history: list[dict], sources: list[news.Source], mo
     charts_holder = st.empty()
     answer_box = st.empty()
     trace: list[dict] = []
+    needs: list[dict] = []
     pending = ""
     painted = 0
     answer = ""
@@ -1296,7 +1504,7 @@ def run_agent_turn(llm: LLM, history: list[dict], sources: list[news.Source], mo
 
     show_answer(done=False)
     try:
-        for event in reply(llm, history, sources, mode):
+        for event in reply(llm, history, sources, mode, cutoff=cutoff):
             if isinstance(event, ReasoningChunk):
                 pending += event.text
                 if not folded and (painted == 0 or len(pending) - painted >= REASONING_PAINT_EVERY):
@@ -1305,6 +1513,9 @@ def run_agent_turn(llm: LLM, history: list[dict], sources: list[news.Source], mo
                     show_answer(done=False)
                 continue
             if isinstance(event, dict):
+                if event.get("kind") == "needs":
+                    needs.extend(event.get("items") or [])
+                    continue
                 # Сигнал, не шаг: черновик уже на экране, его место займёт доработка.
                 if event.get("kind") == "reset_answer":
                     answer = ""
@@ -1332,14 +1543,14 @@ def run_agent_turn(llm: LLM, history: list[dict], sources: list[news.Source], mo
         paint(expanded=True)
         paint_charts()
         show_answer(done=True)
-        return TurnResult(answer=answer, trace=trace, error=str(exc))
+        return TurnResult(answer=answer, trace=trace, error=str(exc), needs=needs or None)
 
     commit_reasoning()
     if trace:
         paint(expanded=False)
     paint_charts()
     show_answer(done=True)
-    return TurnResult(answer=answer, trace=trace)
+    return TurnResult(answer=answer, trace=trace, needs=needs or None)
 
 
 def sources_table(sources: list[news.Source]) -> pd.DataFrame:
@@ -1398,11 +1609,12 @@ def documents_table(docs: list[documents.Document]) -> pd.DataFrame:
             "title": doc.title,
             "filename": doc.filename,
             "pages": doc.pages,
+            "published": doc.published,
             "enabled": doc.enabled,
         }
         for doc in docs
     ]
-    return pd.DataFrame(rows, columns=["title", "filename", "pages", "enabled"])
+    return pd.DataFrame(rows, columns=["title", "filename", "pages", "published", "enabled"])
 
 
 def show_documents_page() -> None:
@@ -1470,6 +1682,10 @@ def show_documents_page() -> None:
                     "title": st.column_config.TextColumn("Название"),
                     "filename": st.column_config.TextColumn("Файл"),
                     "pages": st.column_config.NumberColumn("Страниц"),
+                    "published": st.column_config.TextColumn(
+                        "Дата публикации",
+                        help="YYYY-MM-DD. В проверочном режиме отчёты без даты или новее отсечки не попадают в контекст.",
+                    ),
                     "enabled": st.column_config.CheckboxColumn(
                         "В поиске",
                         default=True,
@@ -2074,6 +2290,12 @@ if page == "settings":
         "Модель для этого чата и инструкции, которые уходят с каждым сообщением.",
     )
     st.selectbox("Модель", labels, key="model")
+    active_llm = next(model for model in models if model.label == st.session_state.model)
+    cut = llm_cutoff_date(active_llm)
+    st.caption(
+        "Cut-off модели: "
+        + (cut.isoformat() if cut else "не указан (добавьте пятую колонку в LLMS в .env)")
+    )
     with st.form("system_prompt_form"):
         draft = st.text_area(
             "Системный промпт",
@@ -2172,6 +2394,10 @@ if page == "models":
 
 current = active_session(store)
 
+session_cutoff = cutoff_gate.parse_cutoff(current.get("cutoff"))
+head_pills = html.escape(st.session_state.model)
+if session_cutoff:
+    head_pills += f' · <span class="cutoff-pill">Проверка на {session_cutoff.strftime("%d.%m.%Y")}</span>'
 st.markdown(
     (
         '<header class="page-head chat-head">'
@@ -2179,7 +2405,7 @@ st.markdown(
         '<p class="kicker">Диалог</p>'
         f"<h1>{html.escape(current['name'])}</h1>"
         "</div>"
-        f'<p class="model-pill">{html.escape(st.session_state.model)}</p>'
+        f'<p class="model-pill">{head_pills}</p>'
         "</header>"
     ),
     unsafe_allow_html=True,
@@ -2190,6 +2416,31 @@ st.markdown(
 # `persist_state="session"` хранит выбор, пока открыта другая вкладка.
 with st.container(key="chat_toolbar"):
     mode_col, clear_col = st.columns([5, 1], vertical_alignment="center")
+    if not current["messages"]:
+        back_col, date_col = st.columns([2, 3], vertical_alignment="center")
+        with back_col:
+            backtest_on = st.toggle(
+                "Проверочный режим",
+                value=bool(current.get("cutoff")),
+                key=f"backtest_{current['id']}",
+            )
+        with date_col:
+            if backtest_on:
+                default_cut = session_cutoff or date.today()
+                chosen = st.date_input(
+                    "Отсечка",
+                    value=default_cut,
+                    max_value=date.today(),
+                    key=f"cutoff_date_{current['id']}",
+                    label_visibility="collapsed",
+                )
+                iso = chosen.isoformat()
+                if current.get("cutoff") != iso:
+                    current["cutoff"] = iso
+                    write_store(store)
+            elif current.get("cutoff"):
+                current["cutoff"] = None
+                write_store(store)
     with mode_col:
         search_mode = st.segmented_control(
             "Поиск",
@@ -2232,20 +2483,43 @@ if not llm.api_key:
     st.error(f"Укажите {llm.key_env} в .env")
     st.stop()
 
+session_cutoff = cutoff_gate.parse_cutoff(current.get("cutoff"))
+if session_cutoff is not None:
+    ok, _ = cutoff_gate.check_llm(llm_cutoff_date(llm), session_cutoff)
+    if not ok:
+        candidates = [(model.label, llm_cutoff_date(model)) for model in models]
+        rejection = cutoff_gate.llm_rejection_message(
+            session_cutoff,
+            llm.label,
+            llm_cutoff_date(llm),
+            candidates,
+        )
+        with st.chat_message("assistant", avatar=message_avatar("assistant")):
+            st.markdown(rejection)
+        current["messages"].append({"role": "assistant", "content": rejection})
+        write_store(store)
+        st.stop()
+
 with st.chat_message("assistant", avatar=message_avatar("assistant")):
     result = run_agent_turn(
         llm,
-        request_messages(st.session_state.system_prompt, current["messages"]),
+        request_messages(
+            st.session_state.system_prompt, current["messages"], cutoff=session_cutoff
+        ),
         st.session_state.news_sources,
         search_mode,
+        cutoff=session_cutoff,
     )
     if result.error:
         st.error(result.error)
+    show_needs(result.needs)
 
 if result.answer or result.trace:
-    saved = {"role": "assistant", "content": result.answer}
+    saved: dict = {"role": "assistant", "content": result.answer}
     if result.trace:
         saved["trace"] = result.trace
+    if result.needs:
+        saved["needs"] = result.needs
     current["messages"].append(saved)
     write_store(store)
 if result.error:

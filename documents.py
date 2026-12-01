@@ -34,6 +34,8 @@ from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
 
+import cutoff_gate
+
 ROOT = Path(__file__).resolve().parent
 CATALOG_PATH = ROOT / "data" / "documents.json"
 FILES_DIR = ROOT / "data" / "documents"
@@ -74,6 +76,7 @@ class Document:
     pages: int = 0
     added: str = ""
     source_url: str = ""
+    published: str = ""
 
 
 @dataclass
@@ -177,6 +180,13 @@ def apply_edits(rows: list[dict], delete_filenames: list[str]) -> bool:
             title = str(row.get("title") or "").strip()
             document.title = title or document.title
             document.enabled = bool(row.get("enabled"))
+            if "published" in row:
+                published = str(row.get("published") or "").strip()
+                if published and cutoff_gate.parse_cutoff(published) is None:
+                    raise ValueError(
+                        f"Дата публикации «{document.title}» должна быть в виде YYYY-MM-DD."
+                    )
+                document.published = published[:10] if published else ""
         kept.append(document)
     catalog.documents = kept
     write_catalog(catalog)
@@ -187,6 +197,10 @@ def apply_edits(rows: list[dict], delete_filenames: list[str]) -> bool:
             path.unlink()
             deleted = True
     return deleted
+
+
+def published_map() -> dict[str, str]:
+    return {document.id: document.published for document in read_catalog().documents}
 
 
 def tool_enabled() -> bool:
@@ -256,7 +270,21 @@ def stats() -> dict:
     }
 
 
-def search(query: str, k: int = DEFAULT_K) -> dict:
+def _document_enabled(document: Document, until: date | None) -> bool:
+    if not document.enabled:
+        return False
+    if until is None:
+        return True
+    if not document.published:
+        return False
+    try:
+        published = date.fromisoformat(document.published[:10])
+    except ValueError:
+        return False
+    return published <= until
+
+
+def search(query: str, k: int = DEFAULT_K, until: date | None = None) -> dict:
     """Возвращает `k` ближайших фрагментов включённых документов.
 
     `k` приходит от агента. Просим у FAISS все векторы и уже потом выкидываем
@@ -266,7 +294,11 @@ def search(query: str, k: int = DEFAULT_K) -> dict:
     query = query.strip()
     k = _clamp_k(k)
     catalog = read_catalog()
-    enabled = {document.id for document in catalog.documents if document.enabled}
+    enabled = {
+        document.id
+        for document in catalog.documents
+        if _document_enabled(document, until)
+    }
     titles = {document.id: document.title for document in catalog.documents}
     urls = {document.id: document.source_url for document in catalog.documents}
     if not query:
@@ -287,12 +319,14 @@ def search(query: str, k: int = DEFAULT_K) -> dict:
         chunk = chunks[int(idx)]
         if chunk["document_id"] not in enabled:
             continue
+        doc_id = chunk["document_id"]
         fragments.append(
             {
-                "title": titles.get(chunk["document_id"], chunk["filename"]),
+                "document_id": doc_id,
+                "title": titles.get(doc_id, chunk["filename"]),
                 "filename": chunk["filename"],
                 "page": chunk["page"],
-                "source_url": urls.get(chunk["document_id"], ""),
+                "source_url": urls.get(doc_id, ""),
                 "score": round(float(score), 3),
                 "text": chunk["text"],
             }

@@ -82,6 +82,15 @@ class Verdict:
     rated: str = ""
 
 
+def judge_rules_only(domains: list[str], trusted: set[str]) -> dict[str, Verdict]:
+    """Только списки и сохранённые источники. Без LLM — для проверочного режима."""
+    return {
+        domain: _by_rules(domain, trusted)
+        or Verdict(False, "неизвестный домен: в проверочном режиме без оценки LLM")
+        for domain in domains
+    }
+
+
 def judge(domains: list[str], trusted: set[str]) -> dict[str, Verdict]:
     """Оценивает домены; `trusted` — домены сохранённых источников, им верим сразу."""
     verdicts = {domain: _by_rules(domain, trusted) for domain in domains}
