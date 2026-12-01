@@ -1,0 +1,22 @@
+{
+  "id": "brent-chronos-2",
+  "title": "Brent, Chronos-2",
+  "method": "chronos-2",
+  "pretrained": true,
+  "summary": "Нейросеть Chronos-2 small, 28 млн параметров, лицензия Apache-2.0. Новее Chronos-Bolt и тяжелее: первая загрузка качает веса с Hugging Face. На нефти не дообучалась. Полоса — квантили 10% и 90%.",
+  "series_title": "Brent, спот",
+  "unit": "USD/барр",
+  "inputs": [
+    {
+      "id": "brent-spot",
+      "sha256": "d64d1734e276f432be8f6127ff61f66695a49f57c994ef3a7963c77897a9dbc3"
+    }
+  ],
+  "sample_start": "2010-01-01",
+  "hf_id": "autogluon/chronos-2-small",
+  "parameters": "28 млн",
+  "method_note": "Chronos-2 small — более новая нейросеть того же семейства, энкодер на 28 млн параметров. Её тоже учили на чужих рядах. По этому споту Brent она не дообучалась и выдаёт квантили на запрошенный горизонт.",
+  "nobs": 202,
+  "trained_from": "2010-01",
+  "trained_through": "2026-10"
+}

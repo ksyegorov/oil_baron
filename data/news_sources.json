@@ -1,0 +1,208 @@
+{
+  "sources": [
+    {
+      "name": "Oil & Gas Journal",
+      "url": "https://www.ogj.com",
+      "feed_url": "https://www.ogj.com/__rss/website-scheduled-content.xml?input=%7B%22sectionAlias%22%3A%22general-interest%22%7D",
+      "enabled": true
+    },
+    {
+      "name": "Rigzone",
+      "url": "https://www.rigzone.com",
+      "feed_url": "https://www.rigzone.com/news/rss/rigzone_latest.aspx",
+      "enabled": true
+    },
+    {
+      "name": "OilPrice.com",
+      "url": "https://oilprice.com",
+      "feed_url": "https://oilprice.com/rss/main",
+      "enabled": true
+    },
+    {
+      "name": "World Oil",
+      "url": "https://www.worldoil.com",
+      "feed_url": "https://www.worldoil.com/rss?feed=news",
+      "enabled": true
+    },
+    {
+      "name": "Offshore Technology",
+      "url": "https://www.offshore-technology.com",
+      "feed_url": "https://www.offshore-technology.com/feed/",
+      "enabled": true
+    },
+    {
+      "name": "Natural Gas Intelligence",
+      "url": "https://www.naturalgasintel.com",
+      "feed_url": "https://www.naturalgasintel.com/feed/",
+      "enabled": true
+    },
+    {
+      "name": "LNG Prime",
+      "url": "https://lngprime.com",
+      "feed_url": "https://lngprime.com/feed/",
+      "enabled": true
+    },
+    {
+      "name": "Hellenic Shipping News — Oil & Energy",
+      "url": "https://www.hellenicshippingnews.com",
+      "feed_url": "https://www.hellenicshippingnews.com/category/oil-energy/feed/",
+      "enabled": true
+    },
+    {
+      "name": "EIA (Минэнерго США)",
+      "url": "https://www.eia.gov",
+      "feed_url": "https://www.eia.gov/rss/todayinenergy.xml",
+      "enabled": true
+    },
+    {
+      "name": "Financial Times — Oil",
+      "url": "https://www.ft.com/oil",
+      "feed_url": "https://www.ft.com/oil?format=rss",
+      "enabled": true
+    },
+    {
+      "name": "CNBC — Energy",
+      "url": "https://www.cnbc.com/energy/",
+      "feed_url": "https://www.cnbc.com/id/19836768/device/rss/rss.html",
+      "enabled": true
+    },
+    {
+      "name": "Ведомости — ТЭК",
+      "url": "https://www.vedomosti.ru/business/energy",
+      "feed_url": "https://www.vedomosti.ru/rss/rubric/business/energy",
+      "enabled": true
+    },
+    {
+      "name": "Интерфакс",
+      "url": "https://www.interfax.ru",
+      "feed_url": "https://www.interfax.ru/rss.asp",
+      "enabled": true
+    },
+    {
+      "name": "Коммерсантъ — Экономика",
+      "url": "https://www.kommersant.ru/rubric/3",
+      "feed_url": "https://www.kommersant.ru/RSS/section-economics.xml",
+      "enabled": true
+    },
+    {
+      "name": "ТАСС",
+      "url": "https://tass.ru",
+      "feed_url": "https://tass.ru/rss/v2.xml",
+      "enabled": true
+    },
+    {
+      "name": "Reuters",
+      "url": "https://www.reuters.com",
+      "feed_url": "",
+      "enabled": true
+    },
+    {
+      "name": "Bloomberg",
+      "url": "https://www.bloomberg.com",
+      "feed_url": "",
+      "enabled": true
+    },
+    {
+      "name": "The Wall Street Journal",
+      "url": "https://www.wsj.com",
+      "feed_url": "",
+      "enabled": true
+    },
+    {
+      "name": "Argus Media",
+      "url": "https://www.argusmedia.com",
+      "feed_url": "",
+      "enabled": true
+    },
+    {
+      "name": "Energy Intelligence",
+      "url": "https://www.energyintel.com",
+      "feed_url": "",
+      "enabled": true
+    },
+    {
+      "name": "Upstream",
+      "url": "https://www.upstreamonline.com",
+      "feed_url": "",
+      "enabled": true
+    },
+    {
+      "name": "Offshore Magazine",
+      "url": "https://www.offshore-mag.com",
+      "feed_url": "",
+      "enabled": true
+    },
+    {
+      "name": "Energy Voice",
+      "url": "https://www.energyvoice.com",
+      "feed_url": "",
+      "enabled": true
+    },
+    {
+      "name": "Offshore Energy",
+      "url": "https://www.offshore-energy.biz",
+      "feed_url": "",
+      "enabled": true
+    },
+    {
+      "name": "TradeWinds",
+      "url": "https://www.tradewindsnews.com",
+      "feed_url": "",
+      "enabled": true
+    },
+    {
+      "name": "Lloyd's List",
+      "url": "https://www.lloydslist.com",
+      "feed_url": "",
+      "enabled": true
+    },
+    {
+      "name": "IEA (МЭА)",
+      "url": "https://www.iea.org",
+      "feed_url": "",
+      "enabled": true
+    },
+    {
+      "name": "OPEC (ОПЕК)",
+      "url": "https://www.opec.org",
+      "feed_url": "",
+      "enabled": true
+    },
+    {
+      "name": "Rystad Energy",
+      "url": "https://www.rystadenergy.com",
+      "feed_url": "",
+      "enabled": true
+    },
+    {
+      "name": "Wood Mackenzie",
+      "url": "https://www.woodmac.com",
+      "feed_url": "",
+      "enabled": true
+    },
+    {
+      "name": "Нефтегаз.RU",
+      "url": "https://neftegaz.ru",
+      "feed_url": "",
+      "enabled": true
+    },
+    {
+      "name": "Нефть и Капитал",
+      "url": "https://oilcapital.ru",
+      "feed_url": "",
+      "enabled": true
+    },
+    {
+      "name": "РБК",
+      "url": "https://www.rbc.ru",
+      "feed_url": "",
+      "enabled": true
+    },
+    {
+      "name": "ПРАЙМ",
+      "url": "https://1prime.ru",
+      "feed_url": "",
+      "enabled": true
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "nobs": 202,
+  "trained_from": "2010-01",
+  "trained_through": "2026-10",
+  "method": "arima",
+  "order": [
+    2,
+    1,
+    1
+  ],
+  "trend": "n",
+  "params": {
+    "ar.L1": 0.77677,
+    "ar.L2": -0.304396,
+    "ma.L1": -0.472242,
+    "sigma2": 33.207901
+  },
+  "aic": 1282.65,
+  "method_note": "ARIMA(2, 1, 1) без константы. Порядок выбран по AIC среди p,q ≤ 2 и d ≤ 1.",
+  "id": "wti-arima",
+  "title": "WTI, ARIMA",
+  "pretrained": true,
+  "summary": "То же для спота WTI в Кушинге: продолжение месячного ряда, без новостей и без отдельного шока добычи.",
+  "series_title": "WTI, спот",
+  "unit": "USD/барр",
+  "inputs": [
+    {
+      "id": "wti-spot",
+      "sha256": "9c5e774d79fa88a30710b0d82ad56bcc23cecc5154d651050f550b41ff79896c"
+    }
+  ],
+  "sample_start": "2010-01-01"
+}

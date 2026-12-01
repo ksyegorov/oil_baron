@@ -1,0 +1,25 @@
+.venv/
+.env
+__pycache__/
+.streamlit/
+
+# Поисковая база собирается из PDF и размера чанка.
+# В git её нет: закрытый отчёт не должен уехать в коммит вместе с текстом фрагментов.
+data/documents/index.faiss
+data/documents/chunks.json
+data/documents/index_meta.json
+data/documents/*.tmp
+
+# В git только открытые примеры. Остальные PDF — закрытые загрузки пользователя.
+data/documents/*.pdf
+!data/documents/eia-steo-2026-11.pdf
+!data/documents/opec-momr-2026-10.pdf
+!data/documents/iea-weo-2025.pdf
+
+# Свой ряд, свежая выгрузка и модель, обученная на них.
+# Снимок EIA и предобученные JSON остаются в git.
+data/forecast/state.json
+data/forecast/uploads/
+data/forecast/trained/
+data/forecast/cache/
+data/forecast/weights/

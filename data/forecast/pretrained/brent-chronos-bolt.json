@@ -1,0 +1,22 @@
+{
+  "id": "brent-chronos-bolt",
+  "title": "Brent, Chronos-Bolt",
+  "method": "chronos-bolt",
+  "pretrained": true,
+  "summary": "Нейросеть Chronos-Bolt, 9 млн параметров, лицензия Apache-2.0. Веса при первой загрузке скачиваются с Hugging Face и в git не кладутся. На этом споте сеть не училась: нулевой вызов по окну с 2010 года. Полоса — квантили 10% и 90%, не интервал 95%.",
+  "series_title": "Brent, спот",
+  "unit": "USD/барр",
+  "inputs": [
+    {
+      "id": "brent-spot",
+      "sha256": "d64d1734e276f432be8f6127ff61f66695a49f57c994ef3a7963c77897a9dbc3"
+    }
+  ],
+  "sample_start": "2010-01-01",
+  "hf_id": "amazon/chronos-bolt-tiny",
+  "parameters": "9 млн",
+  "method_note": "Chronos-Bolt tiny — готовая нейросеть Amazon, энкодер-декодер T5, 9 млн параметров. Её учили на чужих рядах, не на нефти. Здесь она видит только месячный спот Brent с 2010 года и сразу выдаёт квантили, без дообучения.",
+  "nobs": 202,
+  "trained_from": "2010-01",
+  "trained_through": "2026-10"
+}

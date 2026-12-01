@@ -1,0 +1,33 @@
+{
+  "nobs": 202,
+  "trained_from": "2010-01",
+  "trained_through": "2026-10",
+  "method": "arima",
+  "order": [
+    2,
+    1,
+    1
+  ],
+  "trend": "n",
+  "params": {
+    "ar.L1": 0.686924,
+    "ar.L2": -0.342175,
+    "ma.L1": -0.349704,
+    "sigma2": 41.330282
+  },
+  "aic": 1326.7,
+  "method_note": "ARIMA(2, 1, 1) без константы. Порядок выбран по AIC среди p,q ≤ 2 и d ≤ 1.",
+  "id": "brent-arima",
+  "title": "Brent, ARIMA",
+  "pretrained": true,
+  "summary": "Путь месячного спота Brent по инерции ряда с 2010 года. В окне есть 2014, 2020 и 2022, поэтому интервал заранее широкий. Новостей и решений ОПЕК+ модель не видит.",
+  "series_title": "Brent, спот",
+  "unit": "USD/барр",
+  "inputs": [
+    {
+      "id": "brent-spot",
+      "sha256": "d64d1734e276f432be8f6127ff61f66695a49f57c994ef3a7963c77897a9dbc3"
+    }
+  ],
+  "sample_start": "2010-01-01"
+}

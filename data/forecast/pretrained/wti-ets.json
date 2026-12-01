@@ -1,0 +1,28 @@
+{
+  "nobs": 202,
+  "trained_from": "2010-01",
+  "trained_through": "2026-10",
+  "method": "ets",
+  "trend": true,
+  "params": {
+    "smoothing_level": 0.999895,
+    "smoothing_trend": 0.0001,
+    "initial_level": 78.243284,
+    "initial_trend": 0.117948
+  },
+  "aic": 1314.27,
+  "method_note": "Экспоненциальное сглаживание с трендом (Холт). Вес уровня 1.00, вес тренда 0.00: чем ближе вес уровня к 1, тем сильнее последний месяц.",
+  "id": "wti-ets",
+  "title": "WTI, сглаживание",
+  "pretrained": true,
+  "summary": "Сглаживание спота WTI. Свежие месяцы весят больше, чем в ARIMA. Это второй взгляд на тот же ряд, не уточнение первой модели.",
+  "series_title": "WTI, спот",
+  "unit": "USD/барр",
+  "inputs": [
+    {
+      "id": "wti-spot",
+      "sha256": "9c5e774d79fa88a30710b0d82ad56bcc23cecc5154d651050f550b41ff79896c"
+    }
+  ],
+  "sample_start": "2010-01-01"
+}

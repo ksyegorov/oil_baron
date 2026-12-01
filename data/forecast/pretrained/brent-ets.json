@@ -1,0 +1,28 @@
+{
+  "nobs": 202,
+  "trained_from": "2010-01",
+  "trained_through": "2026-10",
+  "method": "ets",
+  "trend": true,
+  "params": {
+    "smoothing_level": 0.999878,
+    "smoothing_trend": 0.000102,
+    "initial_level": 75.969025,
+    "initial_trend": 0.237112
+  },
+  "aic": 1365.67,
+  "method_note": "Экспоненциальное сглаживание с трендом (Холт). Вес уровня 1.00, вес тренда 0.00: чем ближе вес уровня к 1, тем сильнее последний месяц.",
+  "id": "brent-ets",
+  "title": "Brent, сглаживание",
+  "pretrained": true,
+  "summary": "Тот же спот Brent и то же окно, другой метод: Холт, свежие месяцы важнее старых. Если точка разошлась с ARIMA, покажите обе и не усредняйте.",
+  "series_title": "Brent, спот",
+  "unit": "USD/барр",
+  "inputs": [
+    {
+      "id": "brent-spot",
+      "sha256": "d64d1734e276f432be8f6127ff61f66695a49f57c994ef3a7963c77897a9dbc3"
+    }
+  ],
+  "sample_start": "2010-01-01"
+}
