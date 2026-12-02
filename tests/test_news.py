@@ -128,6 +128,7 @@ def json_items(result):
 def test_backtest_internet_keeps_reuters_and_drops_a_tabloid(monkeypatch):
     """В проверочном режиме Reuters остаётся, таблоид отбрасывается"""
     monkeypatch.setenv(news.WEB_SEARCH_KEY_ENV, "test-key")
+    monkeypatch.setenv("LLM_BASE_URL", "https://llm.example")
     results = [
         {
             "url": "https://www.reuters.com/brent",
@@ -256,6 +257,8 @@ def test_search_until_drops_undated_future_and_too_old(monkeypatch):
 def test_live_internet_asks_the_imitator_backtest_uses_lists(monkeypatch, tmp_path):
     """Обычный интернет спрашивает имитатор, проверочный — только списки"""
     monkeypatch.setenv(news.WEB_SEARCH_KEY_ENV, "test-key")
+    monkeypatch.setenv("LLM_BASE_URL", "https://llm.example")
+    monkeypatch.setenv("LLMS", "оценка|rater-model|")
     monkeypatch.setattr(reliability, "RATINGS_PATH", tmp_path / "ratings.json")
     results = [
         {
@@ -299,8 +302,37 @@ def test_live_internet_asks_the_imitator_backtest_uses_lists(monkeypatch, tmp_pa
 
 
 def test_web_search_follows_the_env_flag(monkeypatch):
-    """Веб-поиск включается только если ключ задан"""
+    """Веб-поиск включается, только если заданы и ключ, и адрес"""
     monkeypatch.delenv(news.WEB_SEARCH_KEY_ENV, raising=False)
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
     assert news.web_search_enabled() is False
     monkeypatch.setenv(news.WEB_SEARCH_KEY_ENV, "test-key")
+    assert news.web_search_enabled() is False
+    monkeypatch.setenv("LLM_BASE_URL", "https://llm.example/")
     assert news.web_search_enabled() is True
+
+
+def test_web_request_uses_the_shared_address(monkeypatch):
+    """Запрос поиска уходит на адрес из LLM_BASE_URL, а не на зашитый хост"""
+    monkeypatch.setenv("LLM_BASE_URL", "https://llm.example/")
+    seen = {}
+
+    class Response:
+        status_code = 200
+        ok = True
+        text = ""
+
+        def json(self):
+            return {"results": []}
+
+    def post(url, **kwargs):
+        seen["url"] = url
+        seen["auth"] = kwargs["headers"]["Authorization"]
+        return Response()
+
+    monkeypatch.setattr(news.requests, "post", post)
+    results, error = news._web_request("brent", "secret", 5)
+    assert results == []
+    assert error == ""
+    assert seen["url"] == "https://llm.example/v1/tools/search"
+    assert seen["auth"] == "Bearer secret"

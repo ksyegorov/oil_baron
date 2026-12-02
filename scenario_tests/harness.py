@@ -566,6 +566,8 @@ def pick_llm() -> agent.LLM:
             raise SystemExit(f"В LLMS нет модели «{label}».")
     else:
         chosen = models[0]
+    if not chosen.base_url:
+        raise SystemExit("Укажите LLM_BASE_URL в .env.")
     if not chosen.api_key:
         raise SystemExit(f"У модели {chosen.label} пустой ключ {chosen.key_env}.")
     return chosen

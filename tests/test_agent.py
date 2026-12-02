@@ -53,18 +53,24 @@ def llm():
 
 
 def test_load_llms_reads_the_table(monkeypatch):
-    """Список моделей читается из таблицы LLMS"""
+    """Список моделей читается из таблицы LLMS, ключ и адрес — из общих переменных"""
+    monkeypatch.setenv("LLM_API_KEY", "secret")
+    monkeypatch.setenv("LLM_BASE_URL", "https://api.example/")
     monkeypatch.setenv(
         "LLMS",
-        "\n# комментарий\nбыстрая|https://api.example|TEST_KEY|model-a|2024-06\n",
+        "\n# комментарий\nбыстрая|model-a|2024-06\nвторая|model-b|\n",
     )
-    monkeypatch.setenv("TEST_KEY", "secret")
     models = agent.load_llms()
     assert models[0].label == "быстрая"
+    assert models[0].model == "model-a"
     assert models[0].api_key == "secret"
+    assert models[0].base_url == "https://api.example"
+    assert models[0].key_env == "LLM_API_KEY"
+    assert models[1].base_url == models[0].base_url
+    assert models[1].api_key == "secret"
     assert agent.llm_cutoff_date(models[0]) == date(2024, 6, 30)
     monkeypatch.setenv("LLMS", "битая строка")
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="LLM_API_KEY"):
         agent.load_llms()
 
 

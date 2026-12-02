@@ -14,6 +14,8 @@
 5. Модель сама выбирает `k` — сколько фрагментов вернуть. Выключенный документ
    из базы не удаляется: флажок фильтрует выдачу, и пересчитывать векторы
    не нужно. Пересчёт запускается, когда меняется размер чанка или сам файл.
+   Если состав файлов совпадает со снимком в `data/report-index/`, готовые
+   векторы копируются в рабочую базу, и модель эмбеддингов не запускается.
 
 Закрытый отчёт считается на этой машине. В API уходит только текст найденных
 фрагментов, уже после запроса агента, а не весь документ.
@@ -23,6 +25,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 
 # torch и faiss на macOS приносят каждый свою копию OpenMP. Без этого
 # флажка процесс останавливается на первом поиске, когда обе копии
@@ -42,6 +45,11 @@ FILES_DIR = ROOT / "data" / "documents"
 INDEX_PATH = FILES_DIR / "index.faiss"
 CHUNKS_PATH = FILES_DIR / "chunks.json"
 META_PATH = FILES_DIR / "index_meta.json"
+# Готовые векторы трёх открытых отчётов. Живой индекс рядом с PDF в git не
+# входит: после загрузки закрытого файла в нём лежит чужой текст. Снимок
+# описывает только файлы из репозитория и подставляется, когда отпечаток совпал.
+SNAPSHOT_DIR = ROOT / "data" / "report-index"
+_SNAPSHOT_FILES = ("index.faiss", "chunks.json", "index_meta.json")
 MODEL_DIR = ROOT / "models" / "rubert-mini-retriever"
 MODEL_ID = "sergeyzh/rubert-mini-retriever"
 
@@ -234,14 +242,28 @@ def fingerprint(catalog: Catalog | None = None) -> dict:
 
 
 def index_is_stale() -> bool:
-    if not INDEX_PATH.exists() or not CHUNKS_PATH.exists() or not META_PATH.exists():
+    """База устарела, если файлов индекса нет или отпечаток не совпал.
+
+    Перед этим подставляется снимок из репозитория, когда он описывает те же
+    PDF. Свежий клон тогда не считает векторы трёх открытых отчётов.
+    """
+    with _lock:
+        current = fingerprint()
+        if _live_index_files_ready() and _read_core(META_PATH, required=True) == current:
+            return False
+        snapshot_meta = SNAPSHOT_DIR / "index_meta.json"
+        if _snapshot_files_ready() and _read_core(snapshot_meta, required=False) == current:
+            _copy_snapshot()
+            return False
         return True
-    saved = json.loads(META_PATH.read_text(encoding="utf-8"))
-    return _core(saved) != fingerprint()
 
 
 def ensure_index() -> dict:
-    """Пересобирает базу, если размер чанка или файлы разошлись с индексом."""
+    """Пересобирает базу, если размер чанка или файлы разошлись с индексом.
+
+    Совпадение со снимком в `data/report-index/` сюда не доходит: `index_is_stale`
+    уже скопировал готовые векторы, и `rebuilt` остаётся False.
+    """
     with _lock:
         if not index_is_stale():
             meta = json.loads(META_PATH.read_text(encoding="utf-8"))
@@ -878,6 +900,52 @@ def _core(meta: dict) -> dict:
         "chunk_size": meta.get("chunk_size"),
         "files": meta.get("files"),
     }
+
+
+def _read_core(path: Path, *, required: bool) -> dict | None:
+    """Отпечаток из meta-файла.
+
+    Битый снимок пропускается: база тогда считается заново. Битый JSON живой
+    базы — ошибка. Этот файл пишет само приложение, и тихое «устарело» затёрло
+    бы его без сигнала.
+    """
+    if not path.is_file():
+        return None
+    try:
+        meta = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        if required:
+            raise
+        return None
+    if not isinstance(meta, dict):
+        if required:
+            raise ValueError(f"В {path.name} ожидался объект с отпечатком базы")
+        return None
+    return _core(meta)
+
+
+def _live_index_files_ready() -> bool:
+    return INDEX_PATH.is_file() and CHUNKS_PATH.is_file() and META_PATH.is_file()
+
+
+def _snapshot_files_ready() -> bool:
+    return all((SNAPSHOT_DIR / name).is_file() for name in _SNAPSHOT_FILES)
+
+
+def _copy_snapshot() -> None:
+    """Кладёт три файла снимка в рабочую базу. Meta — последним.
+
+    Пока `index_meta.json` не заменён, отпечаток старый или файла нет, и
+    поиск не прочитает наполовину скопированные векторы как готовую базу.
+    """
+    FILES_DIR.mkdir(parents=True, exist_ok=True)
+    for name in _SNAPSHOT_FILES:
+        target = FILES_DIR / name
+        temporary = target.with_suffix(target.suffix + ".tmp")
+        shutil.copyfile(SNAPSHOT_DIR / name, temporary)
+        temporary.replace(target)
+    global _index_cache
+    _index_cache = None
 
 
 def _write_text(path: Path, text: str) -> None:

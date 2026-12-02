@@ -65,6 +65,9 @@ def test_rater_keeps_a_boolean_true_and_truncates_the_reason(tmp_path, monkeypat
     cache_path = tmp_path / "ratings.json"
     monkeypatch.setattr(reliability, "RATINGS_PATH", cache_path)
     monkeypatch.setenv(reliability.RATER_KEY_ENV, "test-key")
+    monkeypatch.setenv("LLM_BASE_URL", "https://llm.example")
+    monkeypatch.setenv("LLMS", "оценка|rater-model|")
+    monkeypatch.delenv("DEFAULT_LLM", raising=False)
     reason = "я" * 120
     prepared = json.dumps(
         {
@@ -93,7 +96,7 @@ def test_rater_keeps_a_boolean_true_and_truncates_the_reason(tmp_path, monkeypat
     assert "missing.example" not in saved
     exchange = imitator.exchanges[0]
     assert exchange.answer == prepared
-    assert exchange.request["model"] == reliability.RATER_MODEL
+    assert exchange.request["model"] == "rater-model"
     sent = {row["domain"] for row in json.loads(exchange.request["messages"][1]["content"])}
     assert sent == {"good.example", "string.example", "missing.example"}
 

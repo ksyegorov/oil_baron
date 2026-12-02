@@ -24,6 +24,7 @@ import pandas as pd
 import streamlit as st
 
 from backend import charts, cutoff_gate, documents, forecast, news, tool_markup
+from backend.llm_env import BASE_URL_ENV
 from backend.agent import (
     LLM,
     SEARCH_MODES,
@@ -634,7 +635,7 @@ def show_documents_page() -> None:
     if documents.index_is_stale() and documents.read_catalog().documents:
         try:
             with st.spinner(
-                "Собираю базу отчётов. Первый раз это несколько минут: векторы считаются локально."
+                "Собираю базу отчётов. Векторы считаются локально, это может занять несколько минут."
             ):
                 documents.ensure_index()
         except Exception as exc:
@@ -1299,7 +1300,7 @@ if page == "settings":
     cut = llm_cutoff_date(active_llm)
     st.caption(
         "Cut-off модели: "
-        + (cut.isoformat() if cut else "не указан (добавьте пятую колонку в LLMS в .env)")
+        + (cut.isoformat() if cut else "не указан (добавьте третью колонку в LLMS в .env)")
     )
     with st.form("system_prompt_form"):
         draft = st.text_area(
@@ -1321,15 +1322,15 @@ if page == "news":
         "Источники",
         "Открытые источники",
         "В режиме чата «Сохранённые источники» агент ищет только на этих сайтах: "
-        "в RSS-лентах (самое свежее) и веб-поиском DeepSeek по домену сайта (архив и сайты без RSS). "
+        "в RSS-лентах (самое свежее) и веб-поиском по домену сайта (архив и сайты без RSS). "
         "В режиме «Весь интернет» эти сайты считаются надёжными без проверки, а остальные "
         "проходят фильтр надёжности. "
         "Пустое поле «RSS-лента» заполнится при сохранении, если ленту удастся найти. "
         "Снимите «Искать», чтобы временно отключить источник.",
     )
-    if not news.web_search_enabled():
+    if gap := news.web_search_gap():
         st.warning(
-            f"Веб-поиск выключен: нет ключа {news.WEB_SEARCH_KEY_ENV} в .env. "
+            f"Веб-поиск выключен: нет {gap} в .env. "
             "Агент ищет только в RSS-лентах."
         )
     notice = st.session_state.pop("news_notice", "")
@@ -1465,8 +1466,8 @@ with st.container(key="chat_toolbar"):
             st.rerun()
 loaded_models = [card.title for card in forecast.list_models() if card.loaded]
 chat_status(loaded_models)
-if search_mode != "off" and not news.web_search_enabled():
-    st.caption(f"Веб-поиск выключен: нет {news.WEB_SEARCH_KEY_ENV} в .env.")
+if search_mode != "off" and (gap := news.web_search_gap()):
+    st.caption(f"Веб-поиск выключен: нет {gap} в .env.")
 
 if not current["messages"]:
     show_empty_desk()
@@ -1484,8 +1485,13 @@ write_store(store)
 with st.chat_message("user", avatar=message_avatar("user")):
     st.markdown(prompt)
 
+missing = []
+if not llm.base_url:
+    missing.append(BASE_URL_ENV)
 if not llm.api_key:
-    st.error(f"Укажите {llm.key_env} в .env")
+    missing.append(llm.key_env)
+if missing:
+    st.error("Укажите " + " и ".join(missing) + " в .env")
     st.stop()
 
 session_cutoff = cutoff_gate.parse_cutoff(current.get("cutoff"))

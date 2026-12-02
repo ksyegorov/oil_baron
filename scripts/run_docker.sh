@@ -16,7 +16,7 @@ fi
 
 if [[ ! -f .env ]]; then
   cp .env.example .env
-  echo "Создан .env из .env.example. Впишите DEEPSEEK_API_KEY и запустите снова." >&2
+  echo "Создан .env из .env.example. Впишите LLM_API_KEY и LLM_BASE_URL и запустите снова." >&2
   exit 1
 fi
 

@@ -83,7 +83,7 @@ def parse_llm_cutoff(value) -> date | None:
 
 def check_llm(cutoff_llm: date | None, session_cutoff: date) -> tuple[bool, str]:
     if cutoff_llm is None:
-        return False, "у выбранной модели не указан cut-off в LLMS (пятая колонка)"
+        return False, "у выбранной модели не указан cut-off в LLMS (третья колонка)"
     if cutoff_llm > session_cutoff:
         return (
             False,
@@ -388,7 +388,7 @@ def llm_rejection_message(
     ]
     if model_cutoff is None:
         lines.append(
-            f"У модели «{model_label}» не указан cut-off (пятая колонка в `LLMS`). "
+            f"У модели «{model_label}» не указан cut-off (третья колонка в `LLMS`). "
             "Модель не вызывается: её обучающие данные могут включать будущее относительно отсечки."
         )
     else:
@@ -410,6 +410,6 @@ def llm_rejection_message(
     else:
         lines.append(
             "В `LLMS` нет модели с известным cut-off не позже отсечки. "
-            "Добавьте строку с пятой колонкой `YYYY-MM` по данным провайдера."
+            "Добавьте строку с третьей колонкой `YYYY-MM` по данным провайдера."
         )
     return "\n".join(lines)

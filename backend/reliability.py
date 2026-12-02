@@ -6,7 +6,8 @@
 
 1. Списки в коде: заведомо надёжные и заведомо ненадёжные домены.
 2. Кэш прошлых оценок в `data/domain_ratings.json`.
-3. Незнакомые домены одной пачкой оценивает модель DeepSeek по явным критериям,
+3. Незнакомые домены одной пачкой оценивает модель по явным критериям
+   (ключ и адрес — `LLM_API_KEY` и `LLM_BASE_URL`, id — из `DEFAULT_LLM`),
    ответ ложится в кэш.
 
 Всё, что оценить не удалось, считается ненадёжным: аналитику лучше потерять
@@ -14,19 +15,18 @@
 """
 
 import json
-import os
 from dataclasses import asdict, dataclass
 from datetime import date, timedelta
 
 from openai import OpenAI
 
+from .llm_env import API_KEY_ENV, api_key, base_url, service_model
 from .paths import REPO as ROOT
 
 RATINGS_PATH = ROOT / "data" / "domain_ratings.json"
 
-RATER_BASE_URL = "https://api.deepseek.com"
-RATER_KEY_ENV = "DEEPSEEK_API_KEY"
-RATER_MODEL = "deepseek-flash"
+# Имя оставлено: тесты выключают оценщик через эту переменную. Значение — общий ключ.
+RATER_KEY_ENV = API_KEY_ENV
 # Сайты меняются: раз в квартал оценку стоит обновить.
 RATING_TTL = timedelta(days=90)
 
@@ -128,17 +128,21 @@ def _matches(domain: str, known: set[str]) -> bool:
 
 def _ask_model(domains: list[str]) -> dict[str, Verdict]:
     """Спрашивает модель про пачку доменов; при любой ошибке все они ненадёжны и не кэшируются."""
-    api_key = os.environ.get(RATER_KEY_ENV, "")
+    key = api_key()
+    url = base_url()
+    model = service_model()
     failed = {domain: Verdict(False, "не удалось оценить надёжность") for domain in domains}
-    if not api_key:
+    if not (key and url and model):
         return failed
+    # Импорт внутри функции: `agent` сам импортирует этот модуль через новости.
+    from .agent import create_completion
+
     try:
-        response = OpenAI(api_key=api_key, base_url=RATER_BASE_URL).chat.completions.create(
-            model=RATER_MODEL,
+        response = create_completion(
+            OpenAI(api_key=key, base_url=url),
+            model=model,
             temperature=0,
             response_format={"type": "json_object"},
-            # Рассуждения здесь только замедляют ответ: задача — классификация по критериям.
-            extra_body={"thinking": {"type": "disabled"}},
             messages=[
                 {"role": "system", "content": RATER_PROMPT},
                 {"role": "user", "content": json.dumps([{"domain": d} for d in domains])},

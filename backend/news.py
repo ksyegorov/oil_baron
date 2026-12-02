@@ -4,7 +4,7 @@
 
 - RSS-ленты сохранённых источников (`data/news_sources.json`) — самые свежие
   публикации, прямо с сайта;
-- веб-поиск DeepSeek (Search API). Его охват задаёт `scope`:
+- веб-поиск на `{LLM_BASE_URL}/v1/tools/search`. Его охват задаёт `scope`:
   - `sources` — только домены сохранённых источников через оператор `site:`.
     Ответ ещё раз фильтруется по домену, поэтому чужая ссылка не пройдёт,
     даже если поисковик проигнорирует `site:`;
@@ -16,7 +16,6 @@
 """
 
 import json
-import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -30,6 +29,7 @@ import feedparser
 import requests
 
 from . import reliability
+from .llm_env import API_KEY_ENV, BASE_URL_ENV, api_key, base_url
 from .paths import REPO as ROOT
 
 SOURCES_PATH = ROOT / "data" / "news_sources.json"
@@ -49,8 +49,8 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (oil-baron news reader)"}
 FEED_TYPES = {"application/rss+xml", "application/atom+xml", "application/xml", "text/xml"}
 FEED_PATHS = ["/rss.xml", "/rss", "/feed", "/rss/", "/feed/", "/atom.xml"]
 
-WEB_SEARCH_URL = "https://api.deepseek.com/v1/tools/search"
-WEB_SEARCH_KEY_ENV = "DEEPSEEK_API_KEY"
+# Имя оставлено: экраны и тесты говорят «ключ веб-поиска», а значение — общий ключ.
+WEB_SEARCH_KEY_ENV = API_KEY_ENV
 # Search API принимает запрос не длиннее 128 символов вместе с операторами,
 # поэтому домены раскладываются по нескольким запросам.
 WEB_QUERY_LIMIT = 128
@@ -62,7 +62,7 @@ INTERNET_RESULTS = 30
 INTERNET_LIMIT = 8
 # Без языкового фильтра выдача забита японскими и испанскими копиями тех же статей.
 WEB_LANGUAGES = "ru,en"
-WEB_SEARCH_NAME = "Веб-поиск DeepSeek"
+WEB_SEARCH_NAME = "Веб-поиск"
 SCOPES = ("sources", "internet")
 # Модель должна пересказать причину, а не писать «недоступно». Текст ошибки
 # для этого уже короткий: источник, канал (RSS или веб-поиск) и что случилось.
@@ -104,8 +104,38 @@ def write_sources(sources: list[Source]) -> None:
     SOURCES_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def search_url() -> str:
+    """Адрес Search API на том же хосте, что и чат.
+
+    У DeepSeek это `https://api.deepseek.com/v1/tools/search`, поэтому к
+    `LLM_BASE_URL` дописывается `/v1/tools/search`. Другой провайдер этим
+    путём может не обладать: тогда канал вернёт ошибку HTTP, а RSS останется.
+    """
+    root = base_url()
+    if not root:
+        return ""
+    return f"{root}/v1/tools/search"
+
+
+def web_search_gap() -> str:
+    """Каких переменных не хватает, чтобы веб-поиск включился. Пусто — он включён."""
+    missing = []
+    if not api_key():
+        missing.append(API_KEY_ENV)
+    if not base_url():
+        missing.append(BASE_URL_ENV)
+    return " и ".join(missing)
+
+
 def web_search_enabled() -> bool:
-    return bool(os.environ.get(WEB_SEARCH_KEY_ENV))
+    return web_search_gap() == ""
+
+
+def _search_key() -> str:
+    """Ключ запроса. Без адреса слать некуда, поэтому ключ считается пустым."""
+    if not base_url():
+        return ""
+    return api_key()
 
 
 def source_from_row(row: dict, saved_urls: set[str] = frozenset()) -> Source | None:
@@ -451,7 +481,7 @@ def _has(stem: str, words: list[str]) -> bool:
     return any(word.startswith(stem) for word in words)
 
 
-# Веб-поиск DeepSeek.
+# Веб-поиск на адресе из LLM_BASE_URL.
 
 
 def _web_search(
@@ -464,14 +494,14 @@ def _web_search(
 
     Без ключа канал молча выключен, агент остаётся с RSS.
     """
-    api_key = os.environ.get(WEB_SEARCH_KEY_ENV, "")
+    key = _search_key()
     domains = sorted({_domain(source.url) for source in sources})
-    if not (api_key and domains):
+    if not (key and domains):
         return [], [], []
     queries = _web_queries(query, domains, cutoff, end_cutoff)
     with ThreadPoolExecutor(max_workers=8) as pool:
         answers = list(
-            pool.map(lambda text: _web_request(text, api_key, WEB_RESULTS_PER_QUERY), queries)
+            pool.map(lambda text: _web_request(text, key, WEB_RESULTS_PER_QUERY), queries)
         )
     results = [result for found, _ in answers for result in found]
     errors = sorted({error for _, error in answers if error})
@@ -495,12 +525,12 @@ def _internet_search(
 
     Возвращает найденное, ошибки и отброшенные домены с причиной.
     """
-    api_key = os.environ.get(WEB_SEARCH_KEY_ENV, "")
-    if not api_key:
+    key = _search_key()
+    if not key:
         return [], [], []
     keywords = _shorten(query.strip(), WEB_KEYWORDS_LIMIT)
     text = _internet_query(keywords, cutoff, end_cutoff)
-    results, error = _web_request(text, api_key, INTERNET_RESULTS)
+    results, error = _web_request(text, key, INTERNET_RESULTS)
     trusted = {_domain(source.url) for source in sources}
     verdicts = reliability.judge(sorted({_domain(r.get("url", "")) for r in results}), trusted)
     items = []
@@ -527,12 +557,12 @@ def _internet_search_backtest(
     end_cutoff: datetime | None = None,
 ) -> tuple[list, list, list]:
     """Интернет в проверочном режиме: без оценки доменов LLM."""
-    api_key = os.environ.get(WEB_SEARCH_KEY_ENV, "")
-    if not api_key:
+    key = _search_key()
+    if not key:
         return [], [], []
     keywords = _shorten(query.strip(), WEB_KEYWORDS_LIMIT)
     text = _internet_query(keywords, cutoff, end_cutoff)
-    results, error = _web_request(text, api_key, INTERNET_RESULTS)
+    results, error = _web_request(text, key, INTERNET_RESULTS)
     trusted = {_domain(source.url) for source in sources}
     domains = sorted({_domain(r.get("url", "")) for r in results if r.get("url")})
     verdicts = reliability.judge_rules_only(domains, trusted)
@@ -605,7 +635,7 @@ def _web_query(base: str, domains: list[str]) -> str:
 def _web_request(query: str, api_key: str, count: int) -> tuple[list[dict], str]:
     try:
         response = requests.post(
-            WEB_SEARCH_URL,
+            search_url(),
             headers={"Authorization": f"Bearer {api_key}"},
             json={"query": query, "count": count},
             timeout=REQUEST_TIMEOUT * 2,
@@ -613,7 +643,7 @@ def _web_request(query: str, api_key: str, count: int) -> tuple[list[dict], str]
     except requests.RequestException as exc:
         return [], _reach_error(exc)
     if response.status_code == 402:
-        return [], "на счёте DeepSeek закончились деньги"
+        return [], "на счёте закончились деньги"
     if not response.ok:
         return [], f"HTTP {response.status_code}: {response.text[:200]}"
     return response.json().get("results", []), ""

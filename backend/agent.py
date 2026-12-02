@@ -10,7 +10,6 @@
 """
 
 import json
-import os
 import re
 import uuid
 from dataclasses import dataclass
@@ -19,6 +18,7 @@ from datetime import date, datetime
 from openai import OpenAI
 
 from . import charts, cutoff_gate, documents, forecast, news, tool_markup
+from .llm_env import API_KEY_ENV, api_key, base_url, model_rows
 from .paths import REPO
 
 PROMPT_PATH = REPO / "data" / "system_prompt.md"
@@ -37,32 +37,20 @@ class LLM:
 
 
 def load_llms() -> list[LLM]:
-    raw = os.environ.get("LLMS", "")
-    models: list[LLM] = []
-    for line in raw.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = [part.strip() for part in line.split("|")]
-        if len(parts) not in (4, 5):
-            raise ValueError(
-                "Каждая строка LLMS: название | base_url | переменная с ключом | модель [| cut-off]"
-            )
-        label, base_url, key_env, model = parts[:4]
-        knowledge_cutoff = parts[4] if len(parts) > 4 else ""
-        models.append(
-            LLM(
-                label=label,
-                base_url=base_url,
-                key_env=key_env,
-                api_key=os.environ.get(key_env, ""),
-                model=model,
-                knowledge_cutoff=knowledge_cutoff,
-            )
+    """Список моделей из `LLMS`. Ключ и адрес — общие, из `LLM_API_KEY` и `LLM_BASE_URL`."""
+    key = api_key()
+    url = base_url()
+    return [
+        LLM(
+            label=label,
+            base_url=url,
+            key_env=API_KEY_ENV,
+            api_key=key,
+            model=model,
+            knowledge_cutoff=cutoff,
         )
-    if not models:
-        raise ValueError("Список LLMS пуст. Добавьте хотя бы одну модель в .env.")
-    return models
+        for label, model, cutoff in model_rows()
+    ]
 
 
 def llm_cutoff_date(llm: LLM) -> date | None:
