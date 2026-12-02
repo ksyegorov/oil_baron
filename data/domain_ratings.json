@@ -1,8 +1,23 @@
 {
+  "1news.az": {
+    "reliable": true,
+    "reason": "Азербайджанское информагентство с редакцией",
+    "rated": "2026-12-02"
+  },
+  "24.kz": {
+    "reliable": true,
+    "reason": "Казахстанский информационный телеканал с редакцией",
+    "rated": "2026-12-02"
+  },
   "24tv.ua": {
     "reliable": false,
     "reason": "развлекательно-новостной телеканал",
     "rated": "2026-11-30"
+  },
+  "aif.ru": {
+    "reliable": false,
+    "reason": "Таблоид, низкая достоверность фактов",
+    "rated": "2026-12-02"
   },
   "ainvest.com": {
     "reliable": false,
@@ -29,6 +44,11 @@
     "reason": "API брокерской платформы, не источник",
     "rated": "2026-11-30"
   },
+  "armenpress.am": {
+    "reliable": true,
+    "reason": "государственное информагентство Армении",
+    "rated": "2026-12-02"
+  },
   "arynews.tv": {
     "reliable": true,
     "reason": "крупное пакистанское новостное ТВ с редакцией",
@@ -38,6 +58,11 @@
     "reliable": false,
     "reason": "неизвестный инвестиционный фонд, нет данных",
     "rated": "2026-11-30"
+  },
+  "baku.ws": {
+    "reliable": false,
+    "reason": "Новостной агрегатор без своей редакции",
+    "rated": "2026-12-02"
   },
   "bcs-express.ru": {
     "reliable": false,
@@ -89,6 +114,11 @@
     "reason": "аналитическое агентство с редакцией",
     "rated": "2026-11-30"
   },
+  "charter97.link": {
+    "reliable": false,
+    "reason": "оппозиционный сайт без проверяемой редакции",
+    "rated": "2026-12-02"
+  },
   "clearlyinvestments.com": {
     "reliable": false,
     "reason": "неизвестный инвестиционный сайт",
@@ -134,15 +164,30 @@
     "reason": "неизвестный сайт, нет данных о редакции",
     "rated": "2026-11-30"
   },
+  "cruxinvestor.com": {
+    "reliable": false,
+    "reason": "инвесторский блог, не отраслевое СМИ",
+    "rated": "2026-12-02"
+  },
   "ddindia.co.in": {
     "reliable": true,
     "reason": "государственное индийское новостное СМИ",
     "rated": "2026-11-30"
   },
+  "delano.lu": {
+    "reliable": true,
+    "reason": "деловое издание Люксембурга с редакцией",
+    "rated": "2026-12-02"
+  },
   "delo.ua": {
     "reliable": true,
     "reason": "деловое экономическое СМИ",
     "rated": "2026-11-30"
+  },
+  "dev.theedgemalaysia.com": {
+    "reliable": false,
+    "reason": "тестовый поддомен, не основной сайт",
+    "rated": "2026-12-02"
   },
   "dhms8q85tpugt.cloudfront.net": {
     "reliable": false,
@@ -184,10 +229,20 @@
     "reason": "пропагандистское государственное издание Известия",
     "rated": "2026-11-30"
   },
+  "energyconnects.com": {
+    "reliable": false,
+    "reason": "отраслевой портал без ясной редакции",
+    "rated": "2026-12-02"
+  },
   "energynews.oedigital.com": {
     "reliable": true,
     "reason": "отраслевое энергетическое издание с редакцией",
     "rated": "2026-11-30"
+  },
+  "energynow.ca": {
+    "reliable": false,
+    "reason": "неизвестный отраслевой сайт без редакции",
+    "rated": "2026-12-02"
   },
   "energyreader.io": {
     "reliable": false,
@@ -198,6 +253,21 @@
     "reliable": true,
     "reason": "государственное египетское издание с редакцией",
     "rated": "2026-11-30"
+  },
+  "english.ajel.sa": {
+    "reliable": true,
+    "reason": "Саудовское государственное информагентство",
+    "rated": "2026-12-02"
+  },
+  "english.mathrubhumi.com": {
+    "reliable": false,
+    "reason": "региональный таблоид, не отраслевое СМИ",
+    "rated": "2026-12-02"
+  },
+  "english.news.cn": {
+    "reliable": true,
+    "reason": "информагентство Синьхуа",
+    "rated": "2026-12-02"
   },
   "epravda.com.ua": {
     "reliable": true,
@@ -279,6 +349,11 @@
     "reason": "спортивное СМИ, не по теме",
     "rated": "2026-11-30"
   },
+  "fullavantenews.com": {
+    "reliable": false,
+    "reason": "Малоизвестный сайт без редакции",
+    "rated": "2026-12-02"
+  },
   "fx.co": {
     "reliable": false,
     "reason": "брокерский сайт, не СМИ",
@@ -288,6 +363,16 @@
     "reliable": false,
     "reason": "прогнозный SEO-сайт, нет редакции",
     "rated": "2026-11-30"
+  },
+  "fxempire.com": {
+    "reliable": true,
+    "reason": "Финансовое СМИ с редакцией",
+    "rated": "2026-12-02"
+  },
+  "gate.com": {
+    "reliable": false,
+    "reason": "Криптобиржа, не источник фактов",
+    "rated": "2026-12-02"
   },
   "gate.tr": {
     "reliable": false,
@@ -319,6 +404,11 @@
     "reason": "неизвестный сайт",
     "rated": "2026-11-30"
   },
+  "haqqin.az": {
+    "reliable": false,
+    "reason": "пропагандистский новостной сайт",
+    "rated": "2026-12-02"
+  },
   "htx.com": {
     "reliable": false,
     "reason": "криптобиржа HTX, ненадёжный",
@@ -338,6 +428,16 @@
     "reliable": true,
     "reason": "деловое СМИ с редакцией",
     "rated": "2026-11-30"
+  },
+  "in.marketscreener.com": {
+    "reliable": true,
+    "reason": "Аналитическое агентство по рынкам",
+    "rated": "2026-12-02"
+  },
+  "index.vn": {
+    "reliable": false,
+    "reason": "Вьетнамский сайт неясного профиля",
+    "rated": "2026-12-02"
   },
   "indexbox.io": {
     "reliable": false,
@@ -379,15 +479,35 @@
     "reason": "неизвестный сайт, нет данных",
     "rated": "2026-11-30"
   },
+  "iz.ru": {
+    "reliable": false,
+    "reason": "пропагандистское государственное издание",
+    "rated": "2026-12-02"
+  },
   "journalarta.com": {
     "reliable": false,
     "reason": "неизвестный сайт, нет данных",
     "rated": "2026-12-01"
   },
+  "kalkine.co.uk": {
+    "reliable": false,
+    "reason": "Финансовый маркетинговый контент, не СМИ",
+    "rated": "2026-12-02"
+  },
   "kardamow.com": {
     "reliable": false,
     "reason": "личный блог",
     "rated": "2026-11-30"
+  },
+  "kessler-prod.reta52d8.eas.morningstar.com": {
+    "reliable": true,
+    "reason": "Инфраструктура Morningstar, аналитика",
+    "rated": "2026-12-02"
+  },
+  "klse1.i3investor.com": {
+    "reliable": false,
+    "reason": "форум и пользовательский контент",
+    "rated": "2026-12-02"
   },
   "koreatimes.co.kr": {
     "reliable": true,
@@ -414,10 +534,20 @@
     "reason": "малоизвестное новостное агентство",
     "rated": "2026-11-30"
   },
+  "lumidanews.com": {
+    "reliable": false,
+    "reason": "малоизвестный сайт-агрегатор новостей",
+    "rated": "2026-12-02"
+  },
   "m.economictimes.com": {
     "reliable": true,
     "reason": "Мобильная версия делового СМИ",
     "rated": "2026-11-30"
+  },
+  "m.markets.com": {
+    "reliable": false,
+    "reason": "брокерский сайт, не источник фактов",
+    "rated": "2026-12-02"
   },
   "macrostream.ai": {
     "reliable": false,
@@ -433,6 +563,11 @@
     "reliable": false,
     "reason": "неизвестный аналитический сайт-однодневка",
     "rated": "2026-12-01"
+  },
+  "marketwatch.com": {
+    "reliable": true,
+    "reason": "деловое СМИ с редакцией",
+    "rated": "2026-12-02"
   },
   "media.az": {
     "reliable": false,
@@ -458,6 +593,11 @@
     "reliable": true,
     "reason": "крупное индийское деловое СМИ",
     "rated": "2026-11-30"
+  },
+  "moneyweb.co.za": {
+    "reliable": true,
+    "reason": "Южноафриканское деловое СМИ",
+    "rated": "2026-12-02"
   },
   "mufgresearch.com": {
     "reliable": true,
@@ -494,6 +634,11 @@
     "reason": "агрегатор перепечаток без редакции",
     "rated": "2026-11-30"
   },
+  "news.day.az": {
+    "reliable": false,
+    "reason": "новостной агрегатор без отраслевой редакции",
+    "rated": "2026-12-02"
+  },
   "news.finance.ua": {
     "reliable": true,
     "reason": "Деловое издание с редакцией",
@@ -503,6 +648,11 @@
     "reliable": false,
     "reason": "Блог брокерской платформы",
     "rated": "2026-11-30"
+  },
+  "news.laodong.vn": {
+    "reliable": true,
+    "reason": "Вьетнамское издание с редакцией",
+    "rated": "2026-12-02"
   },
   "news.radioalgerie.dz": {
     "reliable": true,
@@ -539,6 +689,11 @@
     "reason": "неизвестный сайт, сомнительная надёжность",
     "rated": "2026-11-30"
   },
+  "pakwheels.com": {
+    "reliable": false,
+    "reason": "Автомобильный маркетплейс, не СМИ",
+    "rated": "2026-12-02"
+  },
   "pegapoll.com": {
     "reliable": false,
     "reason": "неизвестный сайт без репутации",
@@ -548,6 +703,11 @@
     "reliable": false,
     "reason": "брокерская платформа, не СМИ",
     "rated": "2026-11-30"
+  },
+  "priceofoil.com": {
+    "reliable": false,
+    "reason": "Неясный агрегатор цен без редакции",
+    "rated": "2026-12-02"
   },
   "primexbt.com": {
     "reliable": false,
@@ -589,6 +749,11 @@
     "reason": "Азербайджанское информагентство APA",
     "rated": "2026-11-30"
   },
+  "ru.beincrypto.com": {
+    "reliable": false,
+    "reason": "криптомедиа без редакционной ответственности",
+    "rated": "2026-12-02"
+  },
   "ru.interfax.com.ua": {
     "reliable": true,
     "reason": "информационное агентство Интерфакс-Украина",
@@ -598,6 +763,16 @@
     "reliable": true,
     "reason": "крупное деловое СМИ с редакцией",
     "rated": "2026-11-30"
+  },
+  "ru.trend.az": {
+    "reliable": true,
+    "reason": "Информационное агентство с редакцией",
+    "rated": "2026-12-02"
+  },
+  "russiatoday.ru": {
+    "reliable": false,
+    "reason": "Пропагандистский государственный ресурс",
+    "rated": "2026-12-02"
   },
   "sadanews.ps": {
     "reliable": false,
@@ -618,6 +793,11 @@
     "reliable": false,
     "reason": "неизвестный аналитический сервис",
     "rated": "2026-11-30"
+  },
+  "seekingalpha.com": {
+    "reliable": false,
+    "reason": "пользовательские статьи без редакции",
+    "rated": "2026-12-02"
   },
   "shev.io": {
     "reliable": false,
@@ -669,6 +849,11 @@
     "reason": "СМИ ОАЭ с редакцией",
     "rated": "2026-11-30"
   },
+  "timesnownews.com": {
+    "reliable": false,
+    "reason": "Индийский таблоид, низкая достоверность",
+    "rated": "2026-12-02"
+  },
   "traders.mba": {
     "reliable": false,
     "reason": "блог/обучение трейдингу",
@@ -689,10 +874,20 @@
     "reason": "образовательный блог трейдинга, нет редакции",
     "rated": "2026-11-30"
   },
+  "ttnews.com": {
+    "reliable": true,
+    "reason": "отраслевое транспортное издание с редакцией",
+    "rated": "2026-12-02"
+  },
   "txt.newsru.co.il": {
     "reliable": false,
     "reason": "Новостной агрегатор без своей редакции",
     "rated": "2026-11-30"
+  },
+  "uk.finance.yahoo.com": {
+    "reliable": true,
+    "reason": "Финансовый портал Yahoo с редакцией",
+    "rated": "2026-12-02"
   },
   "uk.investing.com": {
     "reliable": true,
@@ -729,6 +924,16 @@
     "reason": "брокер, заинтересованный источник",
     "rated": "2026-11-30"
   },
+  "venturasecurities.com": {
+    "reliable": false,
+    "reason": "Брокер, заинтересованный контент",
+    "rated": "2026-12-02"
+  },
+  "vesti.az": {
+    "reliable": true,
+    "reason": "Азербайджанское информационное агентство",
+    "rated": "2026-12-02"
+  },
   "video.azertag.az": {
     "reliable": true,
     "reason": "Государственное агентство Азертадж",
@@ -738,6 +943,11 @@
     "reliable": false,
     "reason": "неясный государственный портал, пропаганда",
     "rated": "2026-11-30"
+  },
+  "worldoilmonitor.com": {
+    "reliable": false,
+    "reason": "Неизвестный сайт, вероятно SEO-контент",
+    "rated": "2026-12-02"
   },
   "worldports.org": {
     "reliable": true,
@@ -754,6 +964,11 @@
     "reason": "Газета без известной репутации",
     "rated": "2026-11-30"
   },
+  "xtb.com": {
+    "reliable": false,
+    "reason": "Брокер, не источник фактов",
+    "rated": "2026-12-02"
+  },
   "za.investing.com": {
     "reliable": true,
     "reason": "деловое СМИ с редакцией",
@@ -768,6 +983,11 @@
     "reliable": true,
     "reason": "Деловое ближневосточное агентство Reuters-типа",
     "rated": "2026-11-30"
+  },
+  "zeebiz.com": {
+    "reliable": false,
+    "reason": "перепечатки новостей без своей редакции",
+    "rated": "2026-12-02"
   },
   "zn.ua": {
     "reliable": true,

@@ -333,17 +333,44 @@
   line-height: 1.5;
 }
 
-/* Длинный ответ читается колонкой, график и таблица остаются на всю ширину. */
-[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] {
+/* Длинный ответ читается колонкой, график и таблица остаются на всю ширину.
+   Кегль один и в тексте ответа, и в «Ходе работы»: подпись блока, заголовок
+   markdown, сводка новости, код и формула иначе крупнее или мельче основного
+   текста. Подписи осей живут в SVG графика и сюда не попадают. */
+[data-testid="stChatMessage"] :is(
+  [data-testid="stMarkdownContainer"],
+  [data-testid="stCaptionContainer"]
+) {
+  font-size: 1rem !important;
   line-height: 1.55;
+}
+
+[data-testid="stChatMessage"] .katex {
+  font-size: 1rem !important;
+}
+
+[data-testid="stChatMessage"] :is(
+  [data-testid="stMarkdownContainer"],
+  [data-testid="stCaptionContainer"]
+) :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 1rem !important;
+  font-family: inherit !important;
+  letter-spacing: normal;
+  line-height: 1.55;
+}
+
+[data-testid="stChatMessage"] :is(
+  [data-testid="stMarkdownContainer"],
+  [data-testid="stCaptionContainer"]
+) code,
+[data-testid="stChatMessage"] [data-testid="stCode"],
+[data-testid="stChatMessage"] [data-testid="stCode"] * {
+  font-size: 1rem !important;
 }
 
 [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] p,
 [data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] li,
-[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] h1,
-[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] h2,
-[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] h3,
-[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] h4 {
+[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] :is(h1, h2, h3, h4, h5, h6) {
   max-width: 72ch;
 }
 

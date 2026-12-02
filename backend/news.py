@@ -24,15 +24,14 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta, timezone
 from html import unescape
 from html.parser import HTMLParser
-from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 import feedparser
 import requests
 
-import reliability
+from . import reliability
+from .paths import REPO as ROOT
 
-ROOT = Path(__file__).resolve().parent
 SOURCES_PATH = ROOT / "data" / "news_sources.json"
 
 REQUEST_TIMEOUT = 10
@@ -65,6 +64,13 @@ INTERNET_LIMIT = 8
 WEB_LANGUAGES = "ru,en"
 WEB_SEARCH_NAME = "Веб-поиск DeepSeek"
 SCOPES = ("sources", "internet")
+# Модель должна пересказать причину, а не писать «недоступно». Текст ошибки
+# для этого уже короткий: источник, канал (RSS или веб-поиск) и что случилось.
+ACCESS_ERROR_RULE = (
+    "Если в ответе есть errors, назови пользователю каждый такой источник, канал и причину из поля error. "
+    "Это отказ ленты или веб-поиска, а не вывод, что у издания нет материала. "
+    "Если статьи этого источника всё же есть в items, так и напиши. "
+)
 
 
 @dataclass
@@ -170,8 +176,11 @@ def search(
 
     `scope="sources"` — веб-поиск только по сайтам источников, `"internet"` —
     по всему интернету с фильтром надёжности. Из каждого канала берутся лучшие
-    материалы, дубли убираются, итог сортируется от свежих к старым. Ошибки и
-    отброшенные сайты возвращаются отдельно, чтобы агент видел, чего не хватает.
+    материалы, дубли убираются, итог сортируется от свежих к старым. Если лента
+    или веб-поиск не открылись, в `errors` лежит источник, канал и короткая
+    причина: агент называет их пользователю. Сырой текст `requests` туда не
+    кладётся — по нему причину не сказать. Отброшенные фильтром сайты
+    возвращаются отдельно.
     """
     enabled = [source for source in sources if source.enabled]
     query = query.strip() or DEFAULT_QUERY
@@ -220,6 +229,7 @@ def search_tool(sources: list[Source], scope: str = "sources") -> dict:
             "как неподтверждённый; при расхождении цифр покажи оба варианта. "
             "Ссылайся только на найденные материалы: источник, дата, ссылка. "
             "Если ничего не найдено, так и скажи и не подставляй новости по памяти. "
+            f"{ACCESS_ERROR_RULE}"
             "Один вызов на ответ. Повторный — только если этот ничего не вернул "
             "или цифры в нём расходятся."
         )
@@ -230,6 +240,7 @@ def search_tool(sources: list[Source], scope: str = "sources") -> dict:
             "Ищет в RSS-лентах (свежие публикации) и веб-поиском по сайтам этих источников "
             "(архив). Ссылайся только на найденные материалы: источник, дата, ссылка. "
             "Если ничего не найдено, так и скажи и не подставляй новости по памяти. "
+            f"{ACCESS_ERROR_RULE}"
             "Один вызов на ответ. Повторный — только если этот ничего не вернул "
             "или цифры в нём расходятся."
         )
@@ -263,6 +274,15 @@ def search_tool(sources: list[Source], scope: str = "sources") -> dict:
     }
 
 
+# Рядом с выдачей, как CITATION_NOTE у фрагментов отчёта. Издание и дата модель
+# ставит и без этого, а поле link в прогоне сценариев выпадало.
+CITATION_NOTE = (
+    "У каждого материала, на который опирается ответ, укажи издание, дату "
+    "и ссылку из поля link. Скопируй link символ в символ, адрес не исправляй. "
+    "Без ссылки материал не цитируй."
+)
+
+
 def search_result_json(result: dict) -> str:
     """Результат поиска в виде, который уходит модели в сообщении `tool`."""
     items = [
@@ -280,6 +300,8 @@ def search_result_json(result: dict) -> str:
     payload = {**result, "items": items, "rejected": rejected}
     if not items:
         payload["note"] = "По запросу ничего не найдено в надёжных источниках."
+    else:
+        payload["note"] = CITATION_NOTE
     return json.dumps(payload, ensure_ascii=False)
 
 
@@ -306,7 +328,7 @@ def _rss_search(
         if _in_window(item.published, cutoff, end_cutoff)
     ]
     errors = [
-        {"source": source.name, "error": error}
+        _access_error(source.name, "RSS", error)
         for source, (_, error) in zip(with_feed, loaded)
         if error
     ]
@@ -317,7 +339,59 @@ def _load_safely(source: Source) -> tuple[list[NewsItem], str]:
     try:
         return _load(source), ""
     except (requests.RequestException, ValueError) as exc:
-        return [], str(exc)
+        return [], _reach_error(exc)
+
+
+def _access_error(source: str, channel: str, error: str) -> dict:
+    return {"source": source, "channel": channel, "error": error}
+
+
+def _reach_error(exc: BaseException) -> str:
+    """Короткая причина без трассировки `requests`.
+
+    Текст `HTTPSConnectionPool…` модель видит как сбой, но не может по нему
+    сказать пользователю, почему лента или поиск не открылись.
+    """
+    if isinstance(exc, ValueError):
+        return str(exc)
+    if isinstance(exc, requests.HTTPError):
+        code = exc.response.status_code if exc.response is not None else 0
+        if code == 403:
+            return "запрос отклонён (403)"
+        if code == 404:
+            return "адрес не найден (404)"
+        if code == 429:
+            return "слишком много запросов (429)"
+        if code:
+            return f"ответ с ошибкой {code}"
+        return "ответ с ошибкой"
+    if isinstance(exc, requests.Timeout):
+        return f"нет ответа за {REQUEST_TIMEOUT} с"
+    if isinstance(exc, requests.ConnectionError):
+        return f"нет соединения ({_connection_hint(exc)})"
+    return "не открылось"
+
+
+def _connection_hint(exc: BaseException) -> str:
+    text = str(exc).lower()
+    if "can't assign requested address" in text or "eaddrnotavail" in text:
+        return "локальной машине не хватило сетевого адреса"
+    if (
+        "name or service not known" in text
+        or "nodename nor servname" in text
+        or "name resolution" in text
+        or "temporary failure in name" in text
+    ):
+        return "имя сайта не нашлось"
+    if "connection refused" in text:
+        return "соединение отклонено"
+    if "network is unreachable" in text:
+        return "сеть недоступна"
+    if "timed out" in text or "timeout" in text:
+        return "истекло время ожидания"
+    if "connection reset" in text or "connection aborted" in text:
+        return "соединение оборвалось"
+    return "сеть не ответила"
 
 
 def _load(source: Source) -> list[NewsItem]:
@@ -500,7 +574,7 @@ def _by_relevance(results: list[dict]) -> list[dict]:
 
 
 def _web_errors(errors: list[str]) -> list[dict]:
-    return [{"source": WEB_SEARCH_NAME, "error": error} for error in errors]
+    return [_access_error(WEB_SEARCH_NAME, "веб-поиск", error) for error in errors]
 
 
 def _web_queries(
@@ -537,7 +611,7 @@ def _web_request(query: str, api_key: str, count: int) -> tuple[list[dict], str]
             timeout=REQUEST_TIMEOUT * 2,
         )
     except requests.RequestException as exc:
-        return [], f"запрос не прошёл: {exc}"
+        return [], _reach_error(exc)
     if response.status_code == 402:
         return [], "на счёте DeepSeek закончились деньги"
     if not response.ok:

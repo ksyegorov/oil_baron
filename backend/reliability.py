@@ -17,11 +17,11 @@ import json
 import os
 from dataclasses import asdict, dataclass
 from datetime import date, timedelta
-from pathlib import Path
 
 from openai import OpenAI
 
-ROOT = Path(__file__).resolve().parent
+from .paths import REPO as ROOT
+
 RATINGS_PATH = ROOT / "data" / "domain_ratings.json"
 
 RATER_BASE_URL = "https://api.deepseek.com"

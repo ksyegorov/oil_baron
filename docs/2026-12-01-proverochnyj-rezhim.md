@@ -10,7 +10,7 @@
 - Перед вызовом модели проверяется cut-off из пятой колонки строки `LLMS` в `.env`: модель вызывается только если дата известна и не позже отсечки.
 - К системному промпту добавляется [data/backtest_prompt.md](../data/backtest_prompt.md).
 - Источники сами ищут и режут данные по `until` (`news`, `documents`, `forecast`).
-- Модуль [cutoff_gate.py](../cutoff_gate.py) повторно фильтрует каждый JSON перед сообщением `role=tool`. Ответ не в JSON отклоняется. Шаг `gate` попадает в «Ход работы».
+- Модуль [backend/cutoff_gate.py](../backend/cutoff_gate.py) повторно фильтрует каждый JSON перед сообщением `role=tool`. Ответ не в JSON отклоняется. Шаг `gate` попадает в «Ход работы».
 - В режиме проверки доступны `fetch_dataset` (EIA, FRED, Yahoo, CSV по http(s)) и `request_resource` (запросы «чего не хватает»).
 
 ## Почему

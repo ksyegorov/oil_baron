@@ -350,7 +350,7 @@ def admit(name: str, content: str, cutoff: date | None, *, published_by_doc: dic
         data, dropped = filter_chart_payload(data, cutoff)
     elif name == "fetch_dataset":
         data, dropped = filter_fetch_payload(data, cutoff)
-    elif name == "request_resource":
+    elif name in ("request_resource", "request_model_load"):
         pass
     elif text_has_future_date(content, cutoff):
         data = {"error": "Ответ функции содержит дату позже отсечки и отклонён."}

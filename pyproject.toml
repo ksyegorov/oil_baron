@@ -6,6 +6,7 @@ dependencies = [
     "chronos-forecasting>=2.0",
     "faiss-cpu>=1.16.0",
     "feedparser>=6.0.14",
+    "langgraph>=1.2.25",
     "openai>=1.50",
     "pypdf>=7.2.0",
     "python-dotenv>=1.0",
@@ -17,3 +18,13 @@ dependencies = [
     "xlrd>=2.0.2",
     "yfinance>=1.8.0",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = ["-v", "--tb=short"]

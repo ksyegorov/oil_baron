@@ -1,0 +1,24 @@
+.venv
+.env
+.git
+.pytest_cache
+**/__pycache__
+**/*.pyc
+scenario_runs
+
+# Секреты Streamlit и чужие диалоги в образ не кладём.
+**/.streamlit/secrets.toml
+data/sessions.json
+
+# Индекс собирается из PDF при первом поиске. Закрытый отчёт в тексте фрагментов не нужен.
+data/documents/index.faiss
+data/documents/chunks.json
+data/documents/index_meta.json
+data/documents/*.tmp
+
+# Веса Chronos качаются кнопкой «Загрузить». Свой ряд и обученная на нём модель — тоже не в образе.
+data/forecast/weights
+data/forecast/cache
+data/forecast/uploads
+data/forecast/trained
+data/forecast/state.json

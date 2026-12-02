@@ -48,9 +48,9 @@ import statsmodels.api as sm
 from statsmodels.tsa.arima.model import ARIMA
 from statsmodels.tsa.statespace.exponential_smoothing import ExponentialSmoothing
 
-import cutoff_gate
+from . import cutoff_gate
+from .paths import REPO as ROOT
 
-ROOT = Path(__file__).resolve().parent
 FORECAST_DIR = ROOT / "data" / "forecast"
 SERIES_DIR = FORECAST_DIR / "series"
 SERIES_CATALOG = FORECAST_DIR / "series.json"
@@ -599,22 +599,95 @@ def _with_known_ids(message: str) -> str:
     return f"{message} Есть ряды: {known}."
 
 
+def unloaded_models() -> list[ModelCard]:
+    """Карточки, которые пользователь ещё не включил кнопкой «Загрузить»."""
+    return [card for card in list_models() if not card.loaded]
+
+
+def _model_role(card: ModelCard) -> str:
+    if card.accepts_supply_shock:
+        return "шок добычи"
+    if card.method in NEURAL_METHODS:
+        return "путь цены, полоса 80%"
+    return "путь цены"
+
+
+def _model_line(card: ModelCard) -> str:
+    return f"{card.id} — {card.title}, {_model_role(card)}"
+
+
+def _availability(cards: list[ModelCard]) -> str:
+    """Оба списка в описании функции: агент видит их до вызова, а не из ошибки.
+
+    Раньше при пустом списке описание требовало вызвать функцию, чтобы услышать
+    «не загружена». Из-за этого прогноз звали и на вопрос «купить или продать».
+    """
+    loaded = [card for card in cards if card.loaded]
+    waiting = [card for card in cards if not card.loaded]
+    if loaded:
+        loaded_text = (
+            "Загружены, их можно передавать в model_id: "
+            + "; ".join(_model_line(card) for card in loaded)
+            + "."
+        )
+    else:
+        loaded_text = "Загруженных моделей нет: forecast_price вызывать нечем."
+    if waiting:
+        waiting_text = (
+            "Не загружены, их id в forecast_price не передавай: "
+            + "; ".join(_model_line(card) for card in waiting)
+            + ". Если пользователь просит путь цены или диапазон при изменении добычи, "
+            "а подходящая модель только здесь, вызови request_model_load с её id "
+            "и попроси нажать «Загрузить» на вкладке «Модели». Цифры не выдумывай."
+        )
+    else:
+        waiting_text = "Незагруженных моделей нет."
+    return (
+        f"{loaded_text} {waiting_text} "
+        "Вопрос «купить или продать» — не повод ни для прогноза, ни для просьбы загрузить модель."
+    )
+
+
+def request_model_load_tool(waiting: list[ModelCard]) -> dict:
+    """Просьба включить карточку. В списке только то, чего ещё нет в state.json."""
+    listing = "; ".join(f"{card.id} — {card.title}" for card in waiting)
+    return {
+        "type": "function",
+        "function": {
+            "name": "request_model_load",
+            "description": (
+                "Попросить пользователя загрузить модель, без которой нельзя посчитать "
+                "запрошенный путь цены или диапазон при изменении добычи. "
+                "Вызывай только если такая просьба есть в вопросе, а подходящая модель "
+                "есть в списке незагруженных. Не вызывай для «купить или продать» "
+                "и не подставляй цены вместо расчёта. "
+                f"Можно просить: {listing}."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "model_id": {
+                        "type": "string",
+                        "enum": [card.id for card in waiting],
+                        "description": "id незагруженной модели из списка выше.",
+                    },
+                    "why": {
+                        "type": "string",
+                        "description": "Зачем она нужна для этого вопроса, одно предложение.",
+                    },
+                },
+                "required": ["model_id"],
+            },
+        },
+    }
+
+
 def forecast_tool() -> dict:
     """Описание `forecast_price` для модели в формате OpenAI tools."""
-    loaded = [card for card in list_models() if card.loaded]
-    if loaded:
-        listing = "; ".join(
-            f"{card.id} — {card.title}"
-            + (" (ей передавай supply_change_mbd)" if card.accepts_supply_shock else "")
-            for card in loaded
-        )
-        availability = f"Сейчас загружены: {listing}."
-    else:
-        availability = (
-            "Сейчас ни одна модель не загружена. Если вопрос про прогноз или диапазон цены, "
-            "всё равно вызови функцию: она вернёт ошибку, и эту ошибку нужно сказать пользователю. "
-            "Не придумывай путь цены вместо вызова."
-        )
+    cards = list_models()
+    model_hint = "id из списка загруженных."
+    if any(not card.loaded for card in cards):
+        model_hint += " Незагруженный id не передавай: для него есть request_model_load."
     return {
         "type": "function",
         "function": {
@@ -622,7 +695,7 @@ def forecast_tool() -> dict:
             "description": (
                 "Считает статистический сценарий цены нефти: точки, интервал 95% и короткую оговорку. "
                 "Вызывай, когда просят спрогнозировать цену, построить путь на несколько месяцев "
-                "или оценить диапазон при изменении добычи. "
+                "или оценить диапазон при изменении добычи, и только с загруженной моделью. "
                 "Примеры: «спрогнозируй цену Brent на 3 месяца», "
                 "«оцени диапазон цен при сокращении добычи на 1 млн барр./сут». "
                 "Путь цены без шока — одна модель: ARIMA, сглаживание или Chronos. "
@@ -631,14 +704,14 @@ def forecast_tool() -> dict:
                 "Шок добычи — только модель баланса: "
                 "supply_change_mbd отрицательный, если добычу сокращают. "
                 "Цифры, интервал и оговорку бери только из ответа. "
-                f"{availability}"
+                f"{_availability(cards)}"
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "model_id": {
                         "type": "string",
-                        "description": "id загруженной модели, например brent-arima или brent-balance.",
+                        "description": model_hint,
                     },
                     "horizon_months": {
                         "type": "integer",
