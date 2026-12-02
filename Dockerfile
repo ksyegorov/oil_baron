@@ -16,6 +16,11 @@ RUN uv sync --frozen --no-dev
 
 COPY . .
 
+# Снимок векторов трёх открытых отчётов. Живой индекс с хоста в контекст не входит:
+# в chunks.json может лежать текст закрытого PDF. Копирование после COPY . .
+# кладёт снимок в базу, даже если на хосте индекса нет.
+COPY data/report-index/index.faiss data/report-index/chunks.json data/report-index/index_meta.json data/documents/
+
 ENV PATH="/app/.venv/bin:$PATH"
 EXPOSE 8501
 

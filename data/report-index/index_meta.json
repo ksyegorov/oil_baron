@@ -1,0 +1,24 @@
+{
+  "model": "sergeyzh/rubert-mini-retriever",
+  "chunk_size": 1000,
+  "files": [
+    {
+      "id": "opec-momr-2026-10",
+      "filename": "opec-momr-2026-10.pdf",
+      "sha256": "7f8f37be6bdf4b1135b993a22f1e6029a6736f985372ca792d23050dba00cc29"
+    },
+    {
+      "id": "eia-steo-2026-11",
+      "filename": "eia-steo-2026-11.pdf",
+      "sha256": "69f55c7c37f96490a76e0ae3ca189d9ee5257ca1e343f062e515b8268588c417"
+    },
+    {
+      "id": "iea-weo-2025",
+      "filename": "iea-weo-2025.pdf",
+      "sha256": "82c3faf54ab7e3b362f3946cad8a089a2079daac92539b632716c982f92c6186"
+    }
+  ],
+  "chunks": 2638,
+  "empty": [],
+  "missing": []
+}

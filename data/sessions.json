@@ -1,6 +1,12 @@
 {
-  "active_id": "9328a51b1e4d4239b550fa3d5d0c79c9",
+  "active_id": "302ac518c38b495b839cc9ce5d2f7c95",
   "sessions": [
+    {
+      "id": "302ac518c38b495b839cc9ce5d2f7c95",
+      "name": "02.12.2026 16:06",
+      "messages": [],
+      "cutoff": null
+    },
     {
       "id": "6424667ac7164cb0b52d25bd64a26fe1",
       "name": "02.12.2026 11:58",

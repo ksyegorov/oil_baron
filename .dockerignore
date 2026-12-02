@@ -10,11 +10,19 @@ scenario_runs
 **/.streamlit/secrets.toml
 data/sessions.json
 
-# Индекс собирается из PDF при первом поиске. Закрытый отчёт в тексте фрагментов не нужен.
+# Живой индекс с хоста не копируем: закрытый отчёт осел бы в слое.
+# В образ кладётся снимок трёх открытых отчётов из data/report-index/.
 data/documents/index.faiss
 data/documents/chunks.json
 data/documents/index_meta.json
 data/documents/*.tmp
+
+# В образе только три открытых PDF. Остальные — загрузки пользователя.
+# Иначе отпечаток снимка не совпадёт с файлами, и контейнер пересчитает векторы.
+data/documents/*.pdf
+!data/documents/eia-steo-2026-11.pdf
+!data/documents/opec-momr-2026-10.pdf
+!data/documents/iea-weo-2025.pdf
 
 # Веса Chronos качаются кнопкой «Загрузить». Свой ряд и обученная на нём модель — тоже не в образе.
 data/forecast/weights
