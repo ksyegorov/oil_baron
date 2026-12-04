@@ -11,14 +11,16 @@
 
 import json
 import re
+import threading
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime
+from urllib.parse import urlsplit
 
 from openai import OpenAI
 
-from . import charts, cutoff_gate, documents, forecast, news, tool_markup
-from .llm_env import API_KEY_ENV, api_key, base_url, model_rows
+from . import charts, claims, cutoff_gate, documents, forecast, news, tool_markup
+from .llm_env import API_KEY_ENV, api_key, base_url, model_rows, openai_client_kwargs, proxy
 from .paths import REPO
 
 PROMPT_PATH = REPO / "data" / "system_prompt.md"
@@ -168,9 +170,9 @@ MAX_TOOL_ROUNDS = 3
 REPORT_REQUEST = (
     "Функции больше недоступны. "
     "Напиши ответ на вопрос пользователя только по уже полученным материалам и расчётам. "
-    "Сначала прямой ответ. У каждой нетривиальной цифры — единица, период и источник: "
-    "имя и дата новости, страница отчёта или имя модели и горизонт прогноза. "
-    "Узкий вопрос не разворачивай в обзор рынка. "
+    "Сначала прямой ответ. "
+    + claims.CONTRACT
+    + " Узкий вопрос не разворачивай в обзор рынка. "
     "Не вызывай функции и не пиши служебную разметку."
 )
 REPORT_RETRY = (
@@ -258,6 +260,142 @@ class TurnResult:
     needs: list[dict] | None = None
 
 
+# Заголовки заметок, по которым экран узнаёт обрыв хода.
+STOP_TITLE = "Остановлено"
+CLARIFY_TITLE = "Уточнение"
+
+
+class TurnInterrupted(Exception):
+    """Ход оборван с экрана: остановка или уточнение.
+
+    Уточнение лежит в `clarification`. Пустое значение — это именно остановка,
+    без следующего вопроса.
+    """
+
+    def __init__(self, clarification: str | None = None):
+        self.clarification = clarification or None
+        super().__init__(self.clarification or "остановлено")
+
+
+class TurnControl:
+    """Флаг, который экран поднимает, пока идёт ход.
+
+    Ход читает его между шагами и между кусками ответа модели. Экран вызывает
+    `stop` или `clarify` из другого потока: пока скрипт занят ожиданием модели,
+    виджеты Streamlit не обрабатываются, поэтому сам ход крутится в фоне.
+    Долгий вызов, который уже ушёл в сеть (поиск, проверка черновика),
+    дочитывается: оборвать его посередине нельзя, флаг сработает сразу после.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._clarification: str | None = None
+        self._stream = None
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._close_stream()
+
+    def clarify(self, text: str) -> None:
+        cleaned = text.strip()
+        if not cleaned:
+            self.stop()
+            return
+        with self._lock:
+            self._clarification = cleaned
+        self._stop.set()
+        self._close_stream()
+
+    def bind_stream(self, stream) -> None:
+        """Запоминает поток модели, чтобы остановка закрыла его, не дожидаясь хвоста."""
+        with self._lock:
+            self._stream = stream
+            stopped = self._stop.is_set()
+        if stream is not None and stopped:
+            self._close_stream()
+
+    @property
+    def stopped(self) -> bool:
+        return self._stop.is_set()
+
+    @property
+    def clarification(self) -> str | None:
+        with self._lock:
+            return self._clarification
+
+    def checkpoint(self) -> None:
+        if not self._stop.is_set():
+            return
+        with self._lock:
+            text = self._clarification
+        raise TurnInterrupted(text)
+
+    def _close_stream(self) -> None:
+        # Замок на время close() не держим: чтение потока может само
+        # прийти в checkpoint и ждать этот же замок.
+        with self._lock:
+            stream = self._stream
+        close = getattr(stream, "close", None)
+        if close is None:
+            return
+        try:
+            close()
+        except Exception:
+            return
+
+
+def find_interrupt(exc: BaseException) -> TurnInterrupted | None:
+    """Достаёт обрыв хода, если граф обернул его в другую ошибку."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, TurnInterrupted):
+            return current
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def interrupt_note(clarification: str | None) -> dict:
+    """Шаг хода работы: почему ответ оборвался."""
+    text = (clarification or "").strip()
+    if text:
+        if len(text) > 240:
+            text = text[:240].rstrip() + "…"
+        return {
+            "kind": "note",
+            "title": CLARIFY_TITLE,
+            "text": "Ход остановлен, чтобы учесть уточнение: " + text,
+        }
+    return {
+        "kind": "note",
+        "title": STOP_TITLE,
+        "text": "Ход остановлен. Уже сделанные шаги сохранены.",
+    }
+
+
+def interrupted_text(answer: str, trace: list, clarification: str | None = None) -> str:
+    """Текст реплики, если своего ответа ещё нет.
+
+    Пустую реплику ассистента API следующего хода не примет. Короткая фраза
+    говорит модели, что предыдущий ход оборвали, и её же видит человек.
+    Уже написанный ответ не подменяется: он и есть то, что успели получить.
+    """
+    if (answer or "").strip():
+        return answer
+    titles = {
+        step.get("title")
+        for step in trace
+        if isinstance(step, dict) and step.get("kind") == "note"
+    }
+    if (clarification or "").strip() or CLARIFY_TITLE in titles:
+        return "Ход прерван, чтобы учесть уточнение."
+    if STOP_TITLE in titles:
+        return "Остановлено."
+    return answer or ""
+
+
 # Шаг в `trace` — обычный dict, он же пишется в sessions.json.
 # reasoning: text
 # call: title, name, arguments, query, days, text (режим поиска или подпись графика)
@@ -302,6 +440,8 @@ def reply(
     sources: list[news.Source],
     mode: str,
     cutoff: date | None = None,
+    control: TurnControl | None = None,
+    debug: bool = False,
 ):
     """Отдаёт события одного ответа: текст, куски рассуждения и шаги хода работы.
 
@@ -322,13 +462,20 @@ def reply(
     поиска новостей. Отчёты, ряды, прогноз и график доступны в любом режиме.
 
     Когда текст готов, отдельный вызов спрашивает, закрывает ли он запрос.
-    Если нет — один раз переписывает его без функций. Эти переходы, лимит
-    раундов и повтор просочившегося вызова живут в графе `turn_graph.py`.
+    Код в том же узле сверяет числа с материалами хода. Если запрос не закрыт,
+    текст один раз переписывается без функций. Если число не подтверждено,
+    в обычном режиме ответ не принимается: причина уходит агенту, и так до
+    трёх попыток. В отладке (`debug`) повтор из-за цифр не запускается.
+    Эти переходы, лимит раундов и повтор просочившегося вызова живут в графе
+    `turn_graph.py`.
+
+    `control` поднимает экран, когда человек останавливает ход или пишет
+    уточнение. Без него ход идёт до конца, как в тестах.
     """
     # Импорт здесь, а не в начале файла: граф сам импортирует этот модуль.
     from .turn_graph import stream_turn
 
-    client = OpenAI(api_key=llm.api_key, base_url=llm.base_url)
+    client = OpenAI(api_key=llm.api_key, base_url=llm.base_url, **openai_client_kwargs())
     enabled = [source for source in sources if source.enabled]
     yield from stream_turn(
         client,
@@ -338,6 +485,8 @@ def reply(
         agent_tools(enabled, mode, cutoff),
         mode,
         cutoff,
+        control,
+        debug,
     )
 
 
@@ -678,7 +827,274 @@ def create_completion(client: OpenAI, **kwargs):
         return client.chat.completions.create(**kwargs)
 
 
-def stream_round(client: OpenAI, llm: LLM, messages: list[dict], tools: list[dict] | None):
+# Текст, которым клиент OpenAI заменяет настоящую причину. Она лежит в `__cause__`.
+_GENERIC_MODEL_ERRORS = {
+    "connection error",
+    "connection error.",
+    "request timed out",
+    "request timed out.",
+}
+
+# Английская фраза уже сказана русской. Второй раз её в чат не кладём.
+_COVERED_CAUSES = {
+    "connection refused": "соединение отклонено",
+    "nodename nor servname provided, or not known": "имя сервера не нашлось",
+    "name or service not known": "имя сервера не нашлось",
+    "temporary failure in name resolution": "имя сервера не нашлось",
+    "network is unreachable": "сеть недоступна",
+    "no route to host": "сеть недоступна",
+    "connection reset by peer": "соединение оборвалось",
+    "connection aborted": "соединение оборвалось",
+    "request timed out": "истекло время ожидания",
+    "the read operation timed out": "истекло время ожидания",
+    "timed out": "истекло время ожидания",
+    "all connection attempts failed": "сеть не ответила",
+    "can't assign requested address": "локальной машине не хватило сетевого адреса",
+}
+
+
+def explain_model_error(exc: BaseException, llm: LLM | None = None) -> str:
+    """Объясняет сбой запроса к модели: куда ходили и что случилось.
+
+    У клиента обрыв сети называется «Connection error.» По этой фразе не
+    отличить таймаут от отказа DNS. Причина берётся из цепочки исключения.
+    Ключ в текст не попадает.
+    """
+    chain = _exception_chain(exc)
+    host = _request_host(chain) or _url_host(llm.base_url if llm else "")
+    model = (llm.model or llm.label) if llm else ""
+    key_env = llm.key_env if llm and llm.key_env else API_KEY_ENV
+    status = _status_code(chain)
+    hint = "" if status else _failure_hint(chain)
+    detail = _cause_detail(chain, llm.api_key if llm else "")
+    if _detail_already_said(detail, hint, status):
+        detail = ""
+    parts = [_failure_lead(model, host, status, hint)]
+    if detail:
+        parts.append(f"Подробнее: {detail}")
+    parts.append(_failure_advice(status, hint, key_env))
+    return "\n\n".join(parts)
+
+
+def _exception_chain(exc: BaseException) -> list[BaseException]:
+    """Само исключение, причина и вложенные группы. По кругу не ходим."""
+    chain: list[BaseException] = []
+    seen: set[int] = set()
+
+    def walk(current: BaseException | None) -> None:
+        while current is not None and id(current) not in seen:
+            seen.add(id(current))
+            chain.append(current)
+            nested = getattr(current, "exceptions", None)
+            if isinstance(nested, tuple):
+                for item in nested:
+                    if isinstance(item, BaseException):
+                        walk(item)
+            nxt = current.__cause__
+            if nxt is None and not current.__suppress_context__:
+                nxt = current.__context__
+            current = nxt
+
+    walk(exc)
+    return chain
+
+
+def _request_host(chain: list[BaseException]) -> str:
+    for exc in chain:
+        request = getattr(exc, "request", None)
+        url = getattr(request, "url", None)
+        if url is None:
+            continue
+        host = getattr(url, "host", None)
+        if host:
+            return str(host)
+        if isinstance(url, str):
+            found = _url_host(url)
+            if found:
+                return found
+    return ""
+
+
+def _url_host(url: str) -> str:
+    if not url:
+        return ""
+    parsed = urlsplit(url if "://" in url else f"https://{url}")
+    return parsed.hostname or ""
+
+
+def _status_code(chain: list[BaseException]) -> int | None:
+    for exc in chain:
+        code = getattr(exc, "status_code", None)
+        if isinstance(code, int):
+            return code
+        response = getattr(exc, "response", None)
+        code = getattr(response, "status_code", None)
+        if isinstance(code, int):
+            return code
+    return None
+
+
+def _failure_hint(chain: list[BaseException]) -> str:
+    blob = " ".join(f"{type(item).__name__} {item}" for item in chain).lower()
+    if "timeout" in blob or "timed out" in blob:
+        return "истекло время ожидания"
+    if "certificate" in blob or "ssl" in blob or "tls" in blob:
+        return "ошибка сертификата"
+    if any(
+        piece in blob
+        for piece in (
+            "name or service not known",
+            "nodename nor servname",
+            "name resolution",
+            "getaddrinfo",
+            "temporary failure in name",
+        )
+    ):
+        return "имя сервера не нашлось"
+    if "connection refused" in blob:
+        return "соединение отклонено"
+    if "network is unreachable" in blob or "no route to host" in blob:
+        return "сеть недоступна"
+    if "can't assign requested address" in blob or "eaddrnotavail" in blob:
+        return "локальной машине не хватило сетевого адреса"
+    if "proxy" in blob:
+        return "ошибка прокси"
+    if any(
+        piece in blob
+        for piece in (
+            "connection reset",
+            "connection aborted",
+            "remoteprotocol",
+            "server disconnected",
+        )
+    ):
+        return "соединение оборвалось"
+    return "сеть не ответила"
+
+
+def _cause_detail(chain: list[BaseException], secret: str) -> str:
+    """Самая глубокая фраза, в которой ещё есть смысл. Общую отписку пропускаем."""
+    for exc in reversed(chain):
+        text = _scrub_secret(" ".join(str(exc).split()), secret).replace("`", "'")
+        if text.lower().strip() in _GENERIC_MODEL_ERRORS:
+            continue
+        if len(re.sub(r"[^0-9A-Za-zА-Яа-яЁё]", "", text)) < 3:
+            continue
+        if len(text) > 240:
+            text = text[:240].rstrip() + "…"
+        return text
+    return ""
+
+
+def _scrub_secret(text: str, secret: str) -> str:
+    if secret and len(secret) >= 8:
+        text = text.replace(secret, "…")
+    # Пароль прокси в тексте ошибки не нужен: адрес уже есть в совете проверить LLM_PROXY.
+    proxy_url = proxy()
+    if proxy_url and len(proxy_url) >= 8:
+        text = text.replace(proxy_url, "…")
+        password = urlsplit(proxy_url).password
+        if password and len(password) >= 4:
+            text = text.replace(password, "…")
+    text = re.sub(r"sk-[A-Za-z0-9_\-]{6,}", "…", text)
+    text = re.sub(r"(?i)\b(bearer|api[_-]?key)\s*[:=]\s*\S+", r"\1 …", text)
+    return text
+
+
+def _detail_already_said(detail: str, hint: str, status: int | None) -> bool:
+    if not detail:
+        return True
+    folded = re.sub(r"\[errno \d+\]\s*", "", detail.lower()).strip().rstrip(".")
+    if status and folded in {f"error code: {status}", str(status), f"http {status}"}:
+        return True
+    return _COVERED_CAUSES.get(folded) == hint
+
+
+def _failure_lead(model: str, host: str, status: int | None, hint: str) -> str:
+    name = _mark(model, host)
+    if status == 401:
+        return "API отклонил ключ" + _for(name, model, " для модели", " для адреса")
+    if status == 403:
+        return "API запретил запрос" + _for(name, model, " к модели", " к адресу")
+    if status == 404:
+        return "Адрес или модель не найдены" + _for(name, model, ": модель", ": адрес")
+    if status == 429:
+        return "Слишком много запросов" + _for(name, model, " к модели", " к адресу")
+    if status and status >= 500:
+        return f"Сервер ответил ошибкой {status}" + _for(
+            name, model, " на запрос модели", " на запрос к адресу"
+        )
+    if status:
+        return f"API ответил ошибкой {status}" + _for(
+            name, model, " на запрос модели", " на запрос к адресу"
+        )
+    if hint == "истекло время ожидания":
+        return _timeout_lead(model, host)
+    if name and model:
+        return f"Не удалось соединиться с моделью {name}: {hint}."
+    if name:
+        return f"Не удалось соединиться с адресом {name}: {hint}."
+    return f"Не удалось соединиться с API модели: {hint}."
+
+
+def _mark(model: str, host: str) -> str:
+    if model and host:
+        return f"`{model}` (`{host}`)"
+    if model:
+        return f"`{model}`"
+    if host:
+        return f"`{host}`"
+    return ""
+
+
+def _for(name: str, model: str, with_model: str, host_only: str) -> str:
+    if not name:
+        return "."
+    prefix = with_model if model else host_only
+    return f"{prefix} {name}."
+
+
+def _timeout_lead(model: str, host: str) -> str:
+    if model and host:
+        return f"Модель `{model}` (`{host}`) не ответила вовремя."
+    if model:
+        return f"Модель `{model}` не ответила вовремя."
+    if host:
+        return f"Адрес `{host}` не ответил вовремя."
+    return "Модель не ответила вовремя."
+
+
+def _failure_advice(status: int | None, hint: str, key_env: str) -> str:
+    if status == 401:
+        return f"Проверьте `{key_env}` в .env."
+    if status == 403:
+        return "У ключа нет права на этот запрос. Проверьте права ключа у провайдера."
+    if status == 404:
+        return "Проверьте id модели в `LLMS` и `LLM_BASE_URL`."
+    if status == 429:
+        return "Подождите и повторите запрос."
+    if status and status >= 500:
+        return "Это ответ сервера. Повторите запрос позже."
+    if status:
+        return "Это ответ сервера на сам запрос."
+    if hint == "имя сервера не нашлось":
+        return "Проверьте `LLM_BASE_URL`: такое имя не находится."
+    if hint == "ошибка сертификата":
+        return "Проверьте `LLM_BASE_URL`: нужен https того хоста, который указан у провайдера."
+    if hint == "истекло время ожидания":
+        return "Повторите запрос. Если обрыв случается сразу, проверьте доступ к `LLM_BASE_URL`."
+    if hint == "ошибка прокси":
+        return "Проверьте `LLM_PROXY` в .env: адрес вида http://host:port. Пустое значение — прямое соединение."
+    return "Запрос до сервера не дошёл. Проверьте `LLM_BASE_URL` и доступ в сеть."
+
+
+def stream_round(
+    client: OpenAI,
+    llm: LLM,
+    messages: list[dict],
+    tools: list[dict] | None,
+    control: TurnControl | None = None,
+):
     """Один запрос к модели.
 
     Текст ответа и куски рассуждения отдаются сразу. Вызов функции приходит
@@ -689,7 +1105,12 @@ def stream_round(client: OpenAI, llm: LLM, messages: list[dict], tools: list[dic
     Возвращает вызовы, полное рассуждение и текст ответа.
     Рассуждение нужно вернуть API вместе с вызовом, если модель всё же
     прислала его: иначе следующий запрос с инструментами она отклонит.
+
+    Остановка закрывает поток: иначе хвост ответа всё равно придётся дочитать.
+    Недописанный вызов функции наружу не отдаём — его нельзя исполнять.
     """
+    if control is not None:
+        control.checkpoint()
     options = {"tools": tools} if tools else {}
     stream = create_completion(
         client,
@@ -698,37 +1119,59 @@ def stream_round(client: OpenAI, llm: LLM, messages: list[dict], tools: list[dic
         stream=True,
         **options,
     )
+    if control is not None:
+        control.bind_stream(stream)
     calls: dict[int, dict] = {}
     reasoning = ""
     prose = ""
     leaked = tool_markup.Stream()
-    for chunk in stream:
-        if not chunk.choices:
-            continue
-        delta = chunk.choices[0].delta
-        piece = getattr(delta, "reasoning_content", None) or ""
-        if piece:
-            reasoning += piece
-            yield ReasoningChunk(piece)
-        if delta.content:
-            visible = leaked.feed(delta.content)
-            # Пустые строки перед тегом не считаются текстом отчёта.
-            if visible and (visible.strip() or prose.strip()):
-                prose += visible
-                yield visible
-        for part in delta.tool_calls or []:
-            call = calls.setdefault(part.index, {"id": "", "name": "", "arguments": ""})
-            call["id"] = part.id or call["id"]
-            if part.function:
-                call["name"] += part.function.name or ""
-                call["arguments"] += part.function.arguments or ""
-    tail = leaked.finish()
-    if tail:
-        prose += tail
-        yield tail
-    # Поле `tool_calls` важнее текста: это тот же вызов, уже разобранный API.
-    # Теги используем только когда API прислал их как обычный текст.
-    parsed = list(calls.values()) or leaked.calls
+    try:
+        for chunk in stream:
+            if control is not None:
+                control.checkpoint()
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+            piece = getattr(delta, "reasoning_content", None) or ""
+            if piece:
+                reasoning += piece
+                yield ReasoningChunk(piece)
+            if delta.content:
+                visible = leaked.feed(delta.content)
+                # Пустые строки перед тегом не считаются текстом отчёта.
+                if visible and (visible.strip() or prose.strip()):
+                    prose += visible
+                    yield visible
+            for part in delta.tool_calls or []:
+                call = calls.setdefault(part.index, {"id": "", "name": "", "arguments": ""})
+                call["id"] = part.id or call["id"]
+                if part.function:
+                    call["name"] += part.function.name or ""
+                    call["arguments"] += part.function.arguments or ""
+        tail = leaked.finish()
+        if tail:
+            prose += tail
+            yield tail
+        # Поле `tool_calls` важнее текста: это тот же вызов, уже разобранный API.
+        # Теги используем только когда API прислал их как обычный текст.
+        parsed = list(calls.values()) or leaked.calls
+    except TurnInterrupted:
+        raise
+    except Exception:
+        if control is not None and control.stopped:
+            raise TurnInterrupted(control.clarification) from None
+        raise
+    finally:
+        if control is not None:
+            control.bind_stream(None)
+        close = getattr(stream, "close", None)
+        if close is not None:
+            try:
+                close()
+            except Exception:
+                pass
+    if control is not None:
+        control.checkpoint()
     return parsed, reasoning, prose
 
 
@@ -812,7 +1255,7 @@ def review_trace(fits: bool | None, comments: str, error: str = "") -> dict:
     else:
         text = "Проверку не удалось выполнить. Показан исходный текст."
         if error:
-            text += " " + error
+            text += "\n\n" + error
     step = {"kind": "review", "title": "Проверка ответа", "text": text}
     if fits is not None:
         step["fits"] = fits
@@ -849,26 +1292,42 @@ def review_answer(
         )
         raw = response.choices[0].message.content or ""
     except Exception as exc:
-        return None, "", str(exc)[:200]
+        return None, "", explain_model_error(exc, llm)
     fits, comments = parse_review(raw)
     if fits is None and raw.strip():
         return None, "", "ответ проверки не разобран"
     return fits, comments, ""
 
 
-def revise_request(comments: str) -> str:
-    return (
-        "Проверка: текст не отвечает на запрос пользователя.\n"
-        f"Замечания: {comments}\n\n"
+def revise_request(comments: str, numbers: str = "") -> str:
+    blocks = []
+    if comments:
+        blocks.append(
+            "Проверка: текст не отвечает на запрос пользователя.\n"
+            f"Замечания: {comments}"
+        )
+    if numbers:
+        blocks.append("Проверка цифр:\n" + numbers)
+    if not blocks:
+        blocks.append("Проверка: текст нужно поправить.")
+    blocks.append(
         "Перепиши ответ так, чтобы замечания были закрыты. "
+        "Голое число не удаляй и не заменяй на «точной цифры нет»: поставь тег. "
+        "Год в названии — тег даты только вокруг года: WEO-<date>2025</date>. "
+        "Месяц и день — тот же тег, внутри только календарь. "
+        "Цифра из материала этого хода — тег fact, расчёт из уже указанных чисел — тег calc, "
+        "номер пункта — тег item. "
         "Если замечание про число пунктов, убери лишние и не добавляй новые. "
         "Уже названный источник цифры не удаляй. "
         "Оговорку, что конец сохранённого ряда — не сегодняшняя котировка, не удаляй. "
-        "Функции недоступны: не вызывай их и не пиши служебную разметку. "
+        "Формулу расчёта не удаляй. "
+        + claims.CONTRACT
+        + " Функции недоступны: не вызывай их и не пиши служебную разметку. "
         "Опирайся только на уже полученные материалы и на диалог. "
-        "Не добавляй цифр, которых в них нет. "
+        "Уже написанное число оставь и закрой тегом. Новых чисел не добавляй. "
         "Если запрошенного факта нет, так и напиши."
     )
+    return "\n\n".join(blocks)
 
 
 # «График не строй» содержит слово «график», но это запрет, а не просьба.

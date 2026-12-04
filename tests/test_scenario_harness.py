@@ -12,7 +12,6 @@ from scenario_tests.cases import SCENARIOS, require_fragment_numbers, require_ho
 from scenario_tests.harness import (
     Turn,
     assemble,
-    decimal_in,
     isolate_forecast_state,
     mentions,
     number_of,
@@ -67,22 +66,6 @@ def test_mentions_accepts_a_comma_and_rejects_a_longer_number():
     assert mentions("Brent 123,93 USD", 123.93, places=2)
     assert mentions("около 80", 80.0, places=1)
     assert not mentions("цена 1123.93", 123.93, places=2)
-
-
-def test_decimal_in_accepts_rounding_and_a_barrel_unit_change():
-    """Десятичная совпадает по величине: хвост и тысячи против миллионов"""
-    assert decimal_in("спрос 106.80 млн", "106.8")
-    assert decimal_in("апрель 117,29", "117.3")
-    assert decimal_in("март 103.13", "103.1")
-    assert decimal_in("не-ОЭСР +390 тыс. барр./сут", "0.39")
-    assert decimal_in("Индия +40 тыс.", "0.04")
-    assert decimal_in("до 380 тыс. барр./сут", "0.38")
-    assert not decimal_in("спрос 105.1", "106.8")
-    assert not decimal_in("март 103.19", "103.1")
-    assert not decimal_in("апрель 117.29", "117.4")
-    assert not decimal_in("рост 0.38 и 0.2", "0.18")
-    assert not decimal_in("МЭА −2.5 и ОПЕК +0.2", "2.7")
-    assert not decimal_in("цена 21.5", "1.5")
 
 
 def test_pairs_keep_a_note_between_the_call_and_the_result():
@@ -146,50 +129,25 @@ def test_isolate_does_not_rewrite_the_user_model_list(tmp_path, monkeypatch):
     assert after == before
 
 
-def test_decimals_skip_a_calendar_date():
-    """Дата дд.мм.гггг не считается десятичной ценой"""
-    assert harness.decimals("поставка 01.12.2026 и цена 1,5") == ["1.5"]
-    found = harness.decimals("Reuters, 12.10.2026: 16,83")
-    assert "12.10" not in found
-    assert "16.83" in found
-
-
-def test_decimals_skip_a_short_date_beside_a_full_one():
-    """День и месяц без года рядом с полной датой — не цена"""
-    found = harness.decimals("Rigzone 30.11 и 01.12.2026, FT 25.11.2026")
-    assert "30.11" not in found
-    assert "25.11" not in found
-    assert harness.decimals("спот 30.11 USD") == ["30.11"]
-    assert "12.10" in harness.decimals("цена 12.10 USD на 01.12.2026")
-
-
-def test_decimal_from_pair_accepts_a_labeled_gap_and_rejects_a_mean():
-    """Подписанный разрыв двух чисел материала допустим, среднее — нет"""
-    blob = "МЭА −2.5 и ОПЕК +0.2"
-    gap = (
-        "Разрыв ОПЕК (+0.2 млн барр./сут) и МЭА (−2.5 млн барр./сут) "
-        "на 2026 год — почти 2.7 млн барр./сут."
-    )
-    assert harness.decimal_from_pair(gap, blob, "2.7")
-    assert not harness.decimal_from_pair("ОПЕК +0.2 и МЭА −2.5, итог 2.7", blob, "2.7")
-    assert not harness.decimal_from_pair(
-        "рост 0.38 и 0.2, среднее 0.29",
-        "рост 0.38 и 0.2",
-        "0.29",
-    )
-    assert harness.decimal_from_pair("рост 0.38 и 0.2, минус 0.18", "рост 0.38 и 0.2", "0.18")
-    assert not decimal_in(blob, "2.7")
-
-
-def test_fragment_numbers_allow_the_scenario_09_date_and_gap():
-    """Сценарий 9 не считает чужими дату без года и подписанный разрыв"""
+def test_fragment_numbers_follow_the_fact_tag():
+    """Цифра фрагмента проходит тегом, голая цена — нет"""
     answer = (
-        "OPEC MOMR, октябрь 2026, стр. 42. "
-        "Rigzone 30.11 и 01.12.2026. "
-        "Разрыв ОПЕК (+0.2 млн барр./сут) и МЭА (−2.5 млн барр./сут) "
-        "на 2026 год — почти 2.7 млн барр./сут."
+        '<fact ref="doc:momr:42">0.2</fact> и <fact ref="doc:momr:42">2.5</fact>. '
+        "<date>2026-12-01</date>. "
+        '<calc expr="2.5 + 0.2">2.7</calc>'
     )
-    content = json.dumps({"fragments": [{"text": "рост 0.2. МЭА −2.5", "page": 42}]})
+    content = json.dumps(
+        {
+            "fragments": [
+                {
+                    "document_id": "momr",
+                    "title": "MOMR",
+                    "page": 42,
+                    "text": "рост 0.2. МЭА −2.5",
+                }
+            ]
+        }
+    )
     turn = Turn(
         answer=answer,
         trace=[
@@ -202,14 +160,13 @@ def test_fragment_numbers_allow_the_scenario_09_date_and_gap():
     report.logger = type("Log", (), {"info": lambda *_args, **_kwargs: None})()
     require_fragment_numbers(report, turn)
     assert report.checks[0].ok
+    assert report.checks[1].ok
 
     turn.answer += " Отдельно цена 99.9."
     report.checks.clear()
     require_fragment_numbers(report, turn)
     assert not report.checks[0].ok
     assert "99.9" in report.checks[0].detail
-    assert "30.11" not in report.checks[0].detail
-    assert "2.7" not in report.checks[0].detail
 
 
 def test_empty_answer_does_not_call_the_judge(monkeypatch):

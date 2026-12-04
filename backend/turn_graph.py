@@ -2,7 +2,9 @@
 
 Цикл в `reply` прятал правила в `continue` и `return`: три раунда с
 функциями, просьба ответить текстом, один повтор, если вызов попал в
-текст, и одна проверка черновика. Здесь каждое правило — переход.
+текст, и проверка черновика. Здесь каждое правило — переход. Число без
+источника в обычном режиме возвращается агенту, не больше трёх попыток.
+В отладке такой текст принимается сразу: экран красит цифру.
 
 Узел не рисует экран и не ходит в сеть сам. Модель и функции остаются
 в `agent.py`, сторож отсечки — в `cutoff_gate.py`. Узел пишет в поток
@@ -13,6 +15,10 @@
 запуска, а не состояние диалога: их не надо копить между узлами.
 Чекпоинтер не подключаем. Сессию пишет экран в `data/sessions.json`,
 а модели `trace` не отправляется.
+
+Остановка и уточнение — тот же контекст (`TurnControl`), не поле состояния.
+Узел смотрит флаг в начале и между событиями. Уже ушедший в сеть поиск
+или проверка черновика дочитываются: оборвать их посередине нельзя.
 """
 
 from dataclasses import dataclass
@@ -24,14 +30,17 @@ from langgraph.runtime import Runtime
 from openai import OpenAI
 from typing_extensions import TypedDict
 
-from . import cutoff_gate, documents, tool_markup
+from . import claims, cutoff_gate, tool_markup
 from .agent import (
     MAX_TOOL_ROUNDS,
     REPORT_REQUEST,
     REPORT_RETRY,
     LLM,
+    TurnControl,
     _chart_was_shown,
     chart_requested,
+    find_interrupt,
+    interrupt_note,
     latest_user_text,
     review_answer,
     review_trace,
@@ -52,6 +61,8 @@ class TurnContext:
     enabled: list
     mode: str
     cutoff: date | None
+    control: TurnControl | None = None
+    debug: bool = False
 
 
 class TurnState(TypedDict, total=False):
@@ -76,15 +87,32 @@ class TurnState(TypedDict, total=False):
     reasoning: str
     tools_on: bool
     fits: bool | None
+    needs_revise: bool
+    number_tries: int
 
 
-def relay(generator, writer):
+# Сколько текстов с неподтверждёнными числами можно показать агенту.
+# Первая попытка — черновик, дальше доработка без функций.
+MAX_NUMBER_TRIES = 3
+
+
+def guard(runtime: Runtime[TurnContext]) -> None:
+    """Обрывает узел, если человек уже остановил ход или прислал уточнение."""
+    control = runtime.context.control
+    if control is not None:
+        control.checkpoint()
+
+
+def relay(generator, writer, control: TurnControl | None = None):
     """Забирает события генератора и пишет их в поток графа.
 
     Узел графа — обычная функция, а `stream_round` и `run_tool` остаются
     генераторами: так экран получает токены по мере генерации, а не один
     раз в конце узла. `return` генератора приходит как значение
     `StopIteration`.
+
+    Флаг проверяется после уже полученного события: кусок, который модель
+    успела прислать, в чат попадает. Следующий кусок — нет.
     """
     while True:
         try:
@@ -92,6 +120,8 @@ def relay(generator, writer):
         except StopIteration as stop:
             return stop.value
         writer(event)
+        if control is not None:
+            control.checkpoint()
 
 
 def emit_needs(state: TurnState, writer) -> None:
@@ -106,6 +136,7 @@ def open_round(state: TurnState, runtime: Runtime[TurnContext]) -> dict:
     Просьба ответить стоит в истории запроса, а не только в комментарии:
     без неё модель пишет вызов своими тегами прямо в текст.
     """
+    guard(runtime)
     if state["round_number"] != MAX_TOOL_ROUNDS or not runtime.context.tools:
         return {}
     runtime.stream_writer(
@@ -125,11 +156,13 @@ def open_round(state: TurnState, runtime: Runtime[TurnContext]) -> dict:
 
 def model(state: TurnState, runtime: Runtime[TurnContext]) -> dict:
     """Один запрос к модели. Текст и рассуждение уходят в чат сразу."""
+    guard(runtime)
     ctx = runtime.context
     round_tools = ctx.tools if state["round_number"] < MAX_TOOL_ROUNDS else None
     calls, reasoning, prose = relay(
-        stream_round(ctx.client, ctx.llm, state["messages"], round_tools),
+        stream_round(ctx.client, ctx.llm, state["messages"], round_tools, ctx.control),
         runtime.stream_writer,
+        ctx.control,
     )
     parts = list(state["parts"])
     if prose.strip():
@@ -167,6 +200,7 @@ def tools(state: TurnState, runtime: Runtime[TurnContext]) -> dict:
     Счётчик графика смотрит ответ функции до сторожа: лимит считается по
     уже нарисованному, а не по тому, что сторож мог выкинуть.
     """
+    guard(runtime)
     ctx = runtime.context
     writer = runtime.stream_writer
     messages = list(state["messages"])
@@ -179,6 +213,8 @@ def tools(state: TurnState, runtime: Runtime[TurnContext]) -> dict:
     needs = list(state["needs"])
     chart_allowed = chart_requested(latest_user_text(state["messages"]))
     for call in state["calls"]:
+        # Флаг перед каждым вызовом: остановка успевает встать между ними.
+        guard(runtime)
         tool_name = call.get("name") or "search_news"
         content = relay(
             run_tool(
@@ -194,6 +230,7 @@ def tools(state: TurnState, runtime: Runtime[TurnContext]) -> dict:
                 chart_allowed=chart_allowed,
             ),
             writer,
+            ctx.control,
         )
         if tool_name == "search_news":
             searches += 1
@@ -203,12 +240,7 @@ def tools(state: TurnState, runtime: Runtime[TurnContext]) -> dict:
             fetches += 1
         if tool_name == "draw_chart" and _chart_was_shown(content):
             charts_drawn += 1
-        gate = cutoff_gate.admit(
-            tool_name,
-            content,
-            ctx.cutoff,
-            published_by_doc=documents.published_map(),
-        )
+        gate = cutoff_gate.admit(tool_name, content, ctx.cutoff)
         if gate.trace:
             writer(gate.trace)
         messages.append(
@@ -227,6 +259,7 @@ def tools(state: TurnState, runtime: Runtime[TurnContext]) -> dict:
 
 def retry(state: TurnState, runtime: Runtime[TurnContext]) -> dict:
     """Один повтор без функций. Поиск заново не запускаем: не хватает текста."""
+    guard(runtime)
     ctx = runtime.context
     writer = runtime.stream_writer
     writer(
@@ -238,7 +271,11 @@ def retry(state: TurnState, runtime: Runtime[TurnContext]) -> dict:
     )
     messages = list(state["messages"])
     messages.append({"role": "user", "content": REPORT_RETRY})
-    _, _, prose = relay(stream_round(ctx.client, ctx.llm, messages, None), writer)
+    _, _, prose = relay(
+        stream_round(ctx.client, ctx.llm, messages, None, ctx.control),
+        writer,
+        ctx.control,
+    )
     if not prose.strip():
         writer(tool_markup.LEAKED_NOTE)
         return {"messages": messages, "prose": prose, "retried": True}
@@ -254,41 +291,126 @@ def after_retry(state: TurnState) -> Literal["review", "__end__"]:
     return END
 
 
+def numbers_rejected(checked: claims.Audit, tries: int, debug: bool) -> bool:
+    """Обычный режим не принимает голые цифры, пока попытка не последняя.
+
+    В отладке цифра остаётся в ответе: экран красит её, повтор не запускается.
+    """
+    return not debug and not checked.ok and tries < MAX_NUMBER_TRIES
+
+
+def _audit(state: TurnState, text: str) -> claims.Audit:
+    return claims.audit(
+        text,
+        messages=state["messages"],
+        user_text=claims.question_of(state["messages"]),
+    )
+
+
+def _rejection_note(tries: int, checked: claims.Audit) -> dict:
+    reason = claims.notes(checked) or "Числа не подтверждены источниками."
+    return {
+        "kind": "note",
+        "title": "Ответ не принят",
+        "text": (
+            f"Попытка {tries} из {MAX_NUMBER_TRIES}. "
+            "Ответ возвращён агенту: числа не подтверждены источниками.\n\n"
+            + reason
+        ),
+    }
+
+
+def _accept_numbers(writer, checked: claims.Audit, tries: int, debug: bool) -> None:
+    """После лимита текст остаётся. Экран покрасит то, что проверка не приняла."""
+    if debug or checked.ok or tries < MAX_NUMBER_TRIES:
+        return
+    writer(
+        {
+            "kind": "note",
+            "title": "Лимит попыток",
+            "text": (
+                f"Попытки исчерпаны ({MAX_NUMBER_TRIES} из {MAX_NUMBER_TRIES}). "
+                "Ответ принят. Числа без источника выделены в тексте."
+            ),
+        }
+    )
+
+
+def _return_draft(state: TurnState, draft: str, comments: str, numbers: str) -> list:
+    messages = list(state["messages"])
+    messages.append({"role": "assistant", "content": draft})
+    messages.append({"role": "user", "content": revise_request(comments, numbers)})
+    return messages
+
+
 def review(state: TurnState, runtime: Runtime[TurnContext]) -> dict:
-    """Один вопрос: закрывает ли черновик запрос. Сомнение остаётся «да»."""
+    """Закрыт ли запрос и сходятся ли числа.
+
+    Мимо запроса — одна доработка. Голые цифры в обычном режиме не
+    принимаются: причина уходит агенту, пока не кончатся три попытки.
+    """
+    guard(runtime)
     ctx = runtime.context
     writer = runtime.stream_writer
     draft = "".join(state["parts"]).strip()
     if not draft:
         emit_needs(state, writer)
-        return {"fits": None}
+        return {"fits": None, "number_tries": 0}
     fits, comments, error = review_answer(ctx.client, ctx.llm, state["messages"], draft)
     step = review_trace(fits, comments, error)
     if fits is False:
         step["draft"] = draft
     writer(step)
-    if fits is not False:
-        emit_needs(state, writer)
-        return {"fits": fits}
-    writer({"kind": "reset_answer"})
-    messages = list(state["messages"])
-    messages.append({"role": "assistant", "content": draft})
-    messages.append({"role": "user", "content": revise_request(comments)})
-    return {"fits": False, "messages": messages}
+    checked = _audit(state, draft)
+    writer(claims.as_step(checked, draft))
+    # Проверка — один долгий запрос без потока. Если за это время пришла
+    # остановка, замечание в ходе остаётся, а доработка уже не начинается.
+    guard(runtime)
+    tries = 1
+    reject_numbers = numbers_rejected(checked, tries, ctx.debug)
+    if reject_numbers or fits is False:
+        if reject_numbers:
+            writer(_rejection_note(tries, checked))
+        writer({"kind": "reset_answer"})
+        return {
+            "fits": fits,
+            "needs_revise": True,
+            "number_tries": tries,
+            "messages": _return_draft(
+                state,
+                draft,
+                comments if fits is False else "",
+                claims.notes(checked) if not checked.ok else "",
+            ),
+        }
+    _accept_numbers(writer, checked, tries, ctx.debug)
+    emit_needs(state, writer)
+    return {"fits": fits, "needs_revise": False, "number_tries": tries}
 
 
 def after_review(state: TurnState) -> Literal["revise", "__end__"]:
-    """Доработка только когда проверка явно сказала «нет». Второго круга нет."""
-    if state.get("fits") is False:
+    """Доработка, когда текст мимо запроса или число не подтверждено."""
+    if state.get("needs_revise") or state.get("fits") is False:
         return "revise"
     return END
 
 
 def revise(state: TurnState, runtime: Runtime[TurnContext]) -> dict:
-    """Переписывает черновик без функций. Пустой текст не подменяет его."""
+    """Переписывает черновик без функций. Пустой текст не подменяет его.
+
+    После доработки числа проверяются снова. В обычном режиме следующая
+    попытка идёт, пока цифры не сойдутся или не кончится лимит. Что не
+    сошлось на последней попытке, остаётся в тексте: экран красит его.
+    """
+    guard(runtime)
     ctx = runtime.context
     writer = runtime.stream_writer
-    _, _, revised = relay(stream_round(ctx.client, ctx.llm, state["messages"], None), writer)
+    _, _, revised = relay(
+        stream_round(ctx.client, ctx.llm, state["messages"], None, ctx.control),
+        writer,
+        ctx.control,
+    )
+    tries = state.get("number_tries", 1) + 1
     if not revised.strip():
         writer(
             {
@@ -297,9 +419,42 @@ def revise(state: TurnState, runtime: Runtime[TurnContext]) -> dict:
                 "text": "Повторный текст не получился. Показан черновик.",
             }
         )
-        writer("".join(state["parts"]).strip())
+        shown = "".join(state["parts"]).strip()
+        if shown:
+            writer(shown)
+        checked = _audit(state, shown)
+        writer(claims.as_step(checked, shown))
+        _accept_numbers(writer, checked, tries, ctx.debug)
+        emit_needs(state, writer)
+        return {"needs_revise": False, "number_tries": tries}
+    shown = revised.strip()
+    checked = _audit(state, shown)
+    writer(claims.as_step(checked, shown))
+    if numbers_rejected(checked, tries, ctx.debug):
+        writer(_rejection_note(tries, checked))
+        writer({"kind": "reset_answer"})
+        return {
+            "needs_revise": True,
+            "number_tries": tries,
+            "parts": [shown],
+            "prose": shown,
+            "messages": _return_draft(state, shown, "", claims.notes(checked)),
+        }
+    _accept_numbers(writer, checked, tries, ctx.debug)
     emit_needs(state, writer)
-    return {}
+    return {
+        "needs_revise": False,
+        "number_tries": tries,
+        "parts": [shown],
+        "prose": shown,
+    }
+
+
+def after_revise(state: TurnState) -> Literal["revise", "__end__"]:
+    """Следующая попытка, пока числа не подтверждены и лимит не исчерпан."""
+    if state.get("needs_revise"):
+        return "revise"
+    return END
 
 
 def build_turn_graph():
@@ -321,7 +476,7 @@ def build_turn_graph():
     graph.add_edge("tools", "open_round")
     graph.add_conditional_edges("retry", after_retry, {"review": "review", END: END})
     graph.add_conditional_edges("review", after_review, {"revise": "revise", END: END})
-    graph.add_edge("revise", END)
+    graph.add_conditional_edges("revise", after_revise, {"revise": "revise", END: END})
     return graph.compile()
 
 
@@ -336,8 +491,14 @@ def stream_turn(
     tools: list,
     mode: str,
     cutoff: date | None,
+    control: TurnControl | None = None,
+    debug: bool = False,
 ):
-    """Запускает граф и отдаёт события экрану в том же виде, что раньше `reply`."""
+    """Запускает граф и отдаёт события экрану в том же виде, что раньше `reply`.
+
+    Остановка не ошибка модели: вместо неё в поток кладётся заметка,
+    и ход на этом заканчивается. Проверка и доработка после обрыва не идут.
+    """
     initial: TurnState = {
         "messages": list(messages),
         "round_number": 0,
@@ -353,6 +514,7 @@ def stream_turn(
         "reasoning": "",
         "tools_on": False,
         "fits": None,
+        "number_tries": 0,
     }
     turn = TurnContext(
         client=client,
@@ -361,8 +523,19 @@ def stream_turn(
         enabled=enabled,
         mode=mode,
         cutoff=cutoff,
+        control=control,
+        debug=debug,
     )
     # Узлы синхронные. На Python 3.10 поток custom приходит аргументом
     # runtime, а не через contextvar: в async на этой версии он теряется.
-    for event in TURN.stream(initial, context=turn, stream_mode="custom"):
-        yield event
+    try:
+        for event in TURN.stream(initial, context=turn, stream_mode="custom"):
+            yield event
+    except Exception as exc:
+        interrupted = find_interrupt(exc)
+        if interrupted is None:
+            raise
+        yield interrupt_note(interrupted.clarification)
+        return
+    if control is not None and control.stopped:
+        yield interrupt_note(control.clarification)

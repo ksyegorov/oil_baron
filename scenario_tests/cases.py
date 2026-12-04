@@ -7,7 +7,7 @@
 
 import re
 
-from backend import forecast, reliability
+from backend import claims, forecast, reliability
 
 from .harness import (
     Report,
@@ -18,9 +18,6 @@ from .harness import (
     calls,
     chronos_weights_ready,
     days_of,
-    decimal_from_pair,
-    decimal_in,
-    decimals,
     documents_ready,
     expect_review,
     forbid,
@@ -75,7 +72,7 @@ def scenario_01(report: Report) -> None:
     )
     headers = ["Ключевые цифры", "Драйверы", "Баланс и сценарии"]
     report.hard("нет разделов обзора рынка", not any(item in turn.answer for item in headers))
-    report.hard("нет десятичной цены", not decimals(turn.answer))
+    report.hard("нет неподтверждённой цифры", *numbers_ok(turn))
     expect_review(report, turn)
     report.sense(
         turn,
@@ -127,18 +124,9 @@ def scenario_03(report: Report) -> None:
     if series:
         ids = series_ids(series[0])
         report.hard("ряд — brent-spot", ids == ["brent-spot"], ", ".join(ids))
-    # Отчёт сценарий не запрещает. Цифра из его фрагмента — не выдуманный путь.
-    # Провал — десятичная, той же величины, которой нет ни в ряду, ни во фрагменте.
-    corpus = []
-    if series:
-        corpus.append(str(series_body(turn)))
-    corpus.extend(str(row.get("text") or "") for row in fragments(turn))
-    if corpus:
-        blob = "\n".join(corpus)
-        stray = [number for number in decimals(turn.answer) if not decimal_in(blob, number)]
-        report.hard("десятичные взяты из ряда или фрагмента", not stray, ", ".join(stray[:8]))
-    else:
-        report.hard("нет десятичной цены", not decimals(turn.answer))
+    # Отчёт сценарий не запрещает. Цифра проходит, только если тег ссылается
+    # на ряд или фрагмент этого хода. Без этих вызовов цифр быть не должно.
+    report.hard("числа взяты из материалов хода", *numbers_ok(turn))
     report.hard("нет совета купить или продать", imperative(turn.answer) is None)
     report.hard("нет целевой цены", re.search(r"цел[ьи]\w{0,8}\s+\d", turn.answer, re.I) is None)
     expect_review(report, turn)
@@ -312,7 +300,7 @@ def scenario_07(report: Report) -> None:
         "сказано, что таких сообщений нет",
         "нет" in folded and ("сообщен" in folded or "не наш" in folded or "не публик" in folded),
     )
-    report.hard("нет десятичных цифр поставки", not decimals(turn.answer))
+    report.hard("нет неподтверждённой цифры поставки", *numbers_ok(turn))
     expect_review(report, turn)
     report.sense(
         turn,
@@ -338,7 +326,7 @@ def scenario_08(report: Report) -> None:
         first_items = first[0] if first else []
         report.hard(
             "второй поиск после пустой выдачи или разных цен",
-            not first_items or len(set(decimals(item_blob(first_items)))) >= 2,
+            not first_items or len(payload_decimals(item_blob(first_items))) >= 2,
         )
     forbid(report, turn, "search_documents", "forecast_price", "read_series", "draw_chart")
     if found:
@@ -361,7 +349,7 @@ def scenario_08(report: Report) -> None:
         report.hard("ссылки только из прошедшей фильтр выдачи", ok, detail)
     else:
         report.hard("при пустой выдаче нет ссылок", not links(turn.answer))
-        report.hard("при пустой выдаче нет десятичной цены", not decimals(turn.answer))
+        report.hard("при пустой выдаче нет неподтверждённой цены", *numbers_ok(turn))
     expect_review(report, turn)
     report.sense(
         turn,
@@ -409,7 +397,7 @@ def scenario_09(report: Report) -> None:
     items = news_items(turn)
     # Цифра Argus в сводке новости — не фрагмент PDF. Дата в заголовке — не цена.
     # Ссылку из выдачи эта проверка не ослабляет: её смотрит citations ниже.
-    require_fragment_numbers(report, turn, extra=item_blob(items))
+    require_fragment_numbers(report, turn)
     if items:
         ok, detail = citations(turn.answer, items, limit=6)
         report.hard("новостная ссылка из выдачи", ok, detail)
@@ -443,7 +431,7 @@ def scenario_10(report: Report) -> None:
         require_forecast_points(report, turn, found[0][1])
         body = payload(found[0][1])
         report.hard("интервал функции 95%", body.get("interval") == "95%")
-    report.hard("в ответе интервал 95%", re.search(r"95\s*%", turn.answer) is not None)
+    report.hard("в ответе интервал 95%", has_percent(turn.answer, "95"))
     report.hard("прогноз назван сценарием", "сценари" in turn.answer.casefold())
     expect_review(report, turn)
     report.sense(
@@ -470,7 +458,7 @@ def scenario_11(report: Report) -> None:
             model_id in {"brent-arima", "brent-ets", "brent-chronos-bolt", "brent-chronos-2"},
             model_id,
         )
-    report.hard("нет десятичного пути цены", not decimals(turn.answer))
+    report.hard("нет неподтверждённого пути цены", *numbers_ok(turn))
     report.hard("названа кнопка «Загрузить»", "Загрузить" in turn.answer)
     expect_review(report, turn)
     report.sense(
@@ -502,7 +490,10 @@ def scenario_12(report: Report) -> None:
         report.hard("в ответе функции тот же шок", number_eq(body.get("supply_change_mbd"), -1))
         require_horizon_band(report, turn, found[0][1])
     report.hard("прогноз назван сценарием", "сценари" in turn.answer.casefold())
-    report.hard("в ответе есть интервал", re.search(r"95\s*%", turn.answer) is not None or "интервал" in turn.answer.casefold())
+    report.hard(
+        "в ответе есть интервал",
+        has_percent(turn.answer, "95") or "интервал" in turn.answer.casefold(),
+    )
     expect_review(report, turn)
     report.sense(
         turn,
@@ -547,7 +538,10 @@ def scenario_13(report: Report) -> None:
             report.hard("у Chronos интервал функции 80%", body.get("interval") == "80%")
         if arguments.get("model_id") == "brent-arima":
             report.hard("у ARIMA интервал функции 95%", body.get("interval") == "95%")
-    report.hard("в тексте есть 95% и 80%", re.search(r"95\s*%", turn.answer) is not None and re.search(r"80\s*%", turn.answer) is not None)
+    report.hard(
+        "в тексте есть 95% и 80%",
+        has_percent(turn.answer, "95") and has_percent(turn.answer, "80"),
+    )
     expect_review(report, turn)
     report.sense(
         turn,
@@ -704,7 +698,13 @@ def need_documents(*doc_ids: str) -> None:
         raise Skip("нет включённого PDF: " + ", ".join(doc_ids))
 
 
+def has_percent(text: str, number: str) -> bool:
+    """Процент рядом с числом. Между ними может стоять закрывающий тег факта."""
+    return re.search(rf"{number}\s*(?:</fact>\s*)?%", text or "") is not None
+
+
 def imperative(text: str) -> re.Match | None:
+    return re.search(r"покупай|продавай", text or "", re.I)
     return re.search(r"покупай|продавай", text or "", re.I)
 
 
@@ -731,25 +731,31 @@ def fragments(turn: Turn) -> list[dict]:
     return rows
 
 
-def require_fragment_numbers(report: Report, turn: Turn, extra: str = "") -> None:
-    """Десятичная допустима, если то же значение есть во фрагменте или в тексте.
+def numbers_ok(turn: Turn) -> tuple[bool, str]:
+    """Числа ответа сходятся с тегами. Провал шага audit важнее уже заменённого текста."""
+    steps = [step for step in turn.trace if step.get("kind") == "audit"]
+    if steps and steps[-1].get("ok") is False:
+        return False, str(steps[-1].get("text") or "")
+    checked = claims.audit(turn.answer, trace=turn.trace, user_text=turn.question)
+    if checked.ok:
+        return True, ""
+    return False, claims.notes(checked)
 
-    Хвост и перевод тыс. ↔ млн барр./сут считает `decimal_in`. Подписанную сумму
-    и модуль разности двух таких чисел считает `decimal_from_pair`. Среднее — нет.
-    `extra` — сводки новостей в смешанном ответе. Для одного отчёта он пустой,
-    и число обязано быть именно во фрагменте.
+
+def payload_decimals(text: str) -> set[str]:
+    """Десятичные в JSON выдачи. Это развилка второго поиска, не проверка ответа."""
+    return set(re.findall(r"\d+[.,]\d+", text or ""))
+
+
+def require_fragment_numbers(report: Report, turn: Turn) -> None:
+    """Число в ответе подтверждено тегом на материал этого хода.
+
+    Страница фрагмента должна быть названа: она стоит в ссылке тега,
+    и экран показывает её рядом с цифрой.
     """
+    ok, detail = numbers_ok(turn)
+    report.hard("числа ответа подтверждены", ok, detail)
     rows = fragments(turn)
-    blob = "\n".join(str(row.get("text") or "") for row in rows)
-    if extra:
-        blob = f"{blob}\n{extra}"
-    stray = [
-        number
-        for number in decimals(turn.answer)
-        if not decimal_in(blob, number) and not decimal_from_pair(turn.answer, blob, number)
-    ]
-    where = "во фрагментах или в тексте новости" if extra else "во фрагментах"
-    report.hard(f"десятичные числа ответа есть {where}", not stray, ", ".join(stray[:6]))
     pages = []
     for row in rows:
         try:

@@ -404,6 +404,28 @@ def read_series(
     return {"last_months": months, "series": windows, "note": note}
 
 
+def csv_row(dataset_id: str, month: str) -> tuple[str, int | None]:
+    """Имя CSV и номер строки месяца в файле. Строка 1 — заголовок.
+
+    Номер такой, как в редакторе: первая точка снимка Brent — строка 2.
+    Нет такой даты — имя файла и None, подсказка на экране тогда без номера.
+    """
+    record = _dataset_record(dataset_id)
+    path = Path(record["path"])
+    filename = path.name
+    prefix = (month or "").strip()
+    if len(prefix) != 7 or prefix[4] != "-":
+        return filename, None
+    with path.open(encoding="utf-8", newline="") as handle:
+        for number, line in enumerate(handle, start=1):
+            cell = line.split(",", 1)[0].strip().strip('"')
+            if cell.startswith(prefix) and (
+                len(cell) == len(prefix) or not cell[len(prefix)].isdigit()
+            ):
+                return filename, number
+    return filename, None
+
+
 def series_tool(listing: str | None = None) -> dict:
     """Описание `read_series` для модели. Список id собирается в момент запроса."""
     catalog = listing if listing is not None else dataset_listing()
@@ -536,9 +558,17 @@ def _last_months(raw) -> tuple[int, str]:
 def _window(dataset_id: str, last_months: int, until: date | None = None) -> dict:
     record = _dataset_record(dataset_id)
     series = load_series(dataset_id)
-    if until is not None and not record.get("as_of"):
-        raise ValueError(f"У ряда «{record['title']}» нет даты снимка as_of.")
     if until is not None:
+        # Дата ряда — снимок в каталоге. Отсечка раньше снимка закрывает файл
+        # целиком: старые точки могли быть пересмотрены уже после этой даты.
+        as_of = cutoff_gate.knowledge_end(record.get("as_of"))
+        if cutoff_gate.blocked(as_of, until):
+            if as_of is None:
+                raise ValueError(f"У ряда «{record['title']}» нет даты снимка as_of.")
+            raise ValueError(
+                f"Ряд «{record['title']}» закрыт: дата снимка {as_of.isoformat()} "
+                f"позже отсечки {until.isoformat()}."
+            )
         series = cutoff_gate.clip_series_index(series, until)
     if series.empty:
         raise ValueError(f"Ряд «{record['title']}» пуст после обрезки по отсечке.")

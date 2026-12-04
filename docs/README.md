@@ -6,6 +6,17 @@
 
 | Дата | Решение |
 |------|---------|
+| 2026-12-03 | [Доработка ставит тег, а не убирает число](development/2026-12-03-dorabotka-stavit-teg.md) |
+| 2026-12-03 | [Режим отладки в чате](development/2026-12-03-rezhim-otladki.md) |
+| 2026-12-03 | [Знак «*» вместо ссылки в ответе](development/2026-12-03-znak-zvezda-u-ssylki.md) |
+| 2026-12-03 | [RSS-ленты через прокси модели](development/2026-12-03-rss-cherez-proksi.md) |
+| 2026-12-03 | [Ссылка на новость в ответе](development/2026-12-03-ssylka-na-novost.md) |
+| 2026-12-03 | [Номер пункта списка](development/2026-12-03-nomer-punkta-spiska.md) |
+| 2026-12-03 | [Остановка и уточнение хода](development/2026-12-03-preryvanie-hoda.md) |
+| 2026-12-03 | [Необязательный прокси API модели](development/2026-12-03-proksi-api-modeli.md) |
+| 2026-12-03 | [Простой сторож отсечки](development/2026-12-03-prostoj-storozh-otsechki.md) |
+| 2026-12-03 | [Ошибка соединения с моделью](development/2026-12-03-oshibka-soedineniya-s-modelju.md) |
+| 2026-12-03 | [Проверка цифр в живом ответе](development/2026-12-03-proverka-cifr-v-otvete.md) |
 | 2026-12-02 | [Ключ и адрес без имени провайдера](development/2026-12-02-klyuch-i-adres-llm.md) |
 | 2026-12-02 | [Индекс предзагруженных отчётов в репозитории](development/2026-12-02-indeks-predzagruzhennyh-otchetov.md) |
 | 2026-12-02 | [Векторы отчётов в образе](development/2026-12-02-vektory-otchetov-v-obraze.md) |

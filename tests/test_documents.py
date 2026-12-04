@@ -94,7 +94,7 @@ def test_search_finds_the_sentence_on_the_page(library):
     assert found["fragments"]
     assert found["fragments"][0]["page"] == 1
     assert "OPEC" in found["fragments"][0]["text"]
-    assert "название документа" in found["note"]
+    assert "doc:" in found["note"]
     again = documents.ensure_index()
     assert again["rebuilt"] is False
     encoded = json.loads(documents.search_result_json(found))

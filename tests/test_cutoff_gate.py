@@ -37,78 +37,56 @@ def test_month_is_allowed_only_when_it_has_ended():
     assert not cutoff_gate.month_allowed(date(2024, 6, 1), CUTOFF)
 
 
-def test_series_points_and_index_drop_an_open_month():
-    """Незакрытый месяц выпадает из ряда"""
-    points = [
-        {"date": "2024-05", "value": 80},
-        {"x": "2024-06", "value": 90},
-        "мусор",
-    ]
-    kept, reasons = cutoff_gate.clip_series_points(points, CUTOFF)
-    assert kept == [{"date": "2024-05", "value": 80}]
-    assert any("2024-06" in reason for reason in reasons)
-    assert "точка не объект" in reasons
-
+def test_series_index_drops_an_open_month():
+    """Незакрытый месяц выпадает из окна пересчёта"""
     index = pd.to_datetime(["2024-05-01", "2024-06-01"])
     series = pd.Series([80.0, 90.0], index=index)
     clipped = cutoff_gate.clip_series_index(series, CUTOFF)
     assert list(clipped.index) == [index[0]]
 
 
-def test_dates_in_prose():
-    """Даты в тексте находятся на русском и английском"""
-    text = "1 июня 2024 года и June 20, 2024, плюс 2024-07-01 и 03.05.2024."
-    found = cutoff_gate.dates_in_text(text)
-    assert date(2024, 6, 1) in found
-    assert date(2024, 6, 20) in found
-    assert date(2024, 7, 1) in found
-    assert date(2024, 5, 3) in found
-    assert cutoff_gate.text_has_future_date(text, CUTOFF)
-    assert not cutoff_gate.text_has_future_date("к 2030 году", CUTOFF)
-
-
-def test_news_payload_drops_undated_and_future_items():
-    """Новость без даты или из будущего отбрасывается"""
+def test_news_payload_keeps_an_item_by_its_own_date():
+    """Новость закрывается по published, дата в тексте её не закрывает"""
     data = {
         "items": [
-            {"title": "старая", "published": "2024-06-01 12:00 UTC", "summary": ""},
+            {"title": "старая", "published": "2024-06-01 12:00 UTC", "summary": "сделка 2024-07-01"},
             {"title": "без даты", "published": "", "summary": ""},
             {"title": "новая", "published": "2024-06-16 00:00 UTC", "summary": ""},
-            {
-                "title": "в тексте будущее",
-                "published": "2024-06-01 00:00 UTC",
-                "summary": "сделка 2024-07-01",
-            },
+            {"title": "в день отсечки", "published": "2024-06-15 23:00 UTC", "summary": ""},
         ]
     }
     kept, dropped = cutoff_gate.filter_news_payload(data, CUTOFF)
-    assert [item["title"] for item in kept["items"]] == ["старая"]
-    assert len(dropped) == 3
+    assert [item["title"] for item in kept["items"]] == ["старая", "в день отсечки"]
+    assert len(dropped) == 2
 
 
 def test_documents_need_a_publication_date():
-    """Фрагмент отчёта требует дату публикации"""
+    """Фрагмент отчёта закрывается по своей published"""
     data = {
         "fragments": [
-            {"document_id": "a", "title": "свежий", "text": "запас"},
-            {"document_id": "b", "title": "годный", "text": "добыча"},
-            {"document_id": "b", "title": "с датой", "text": "план на 2024-08-01"},
+            {"title": "свежий", "published": "2024-07", "text": "запас"},
+            {"title": "годный", "published": "2024-05-01", "text": "план на 2024-08-01"},
+            {"title": "без даты", "text": "добыча"},
         ]
     }
-    published = {"a": "2024-07", "b": "2024-05-01"}
-    kept, dropped = cutoff_gate.filter_documents_payload(data, CUTOFF, published)
+    kept, dropped = cutoff_gate.filter_documents_payload(data, CUTOFF)
     assert [item["title"] for item in kept["fragments"]] == ["годный"]
     assert len(dropped) == 2
 
 
 def test_forecast_payload_rejects_a_model_that_knows_the_future():
-    """Прогноз модели, которая знает будущее, отвергается"""
+    """Прогноз закрывается по knowledge_date модели"""
     fresh = {"model_id": "brent-arima", "knowledge_date": "2024-07", "last": {"date": "2024-05"}}
     payload, dropped = cutoff_gate.filter_forecast_payload(fresh, CUTOFF)
     assert "error" in payload
+    assert "раньше" in payload["error"]
     assert dropped
 
-    ready = {"model_id": "brent-arima", "knowledge_date": "2024-05", "last": {"date": "2024-05"}}
+    ready = {
+        "model_id": "brent-arima",
+        "knowledge_date": "2024-05",
+        "last": {"date": "2024-06"},
+    }
     payload, dropped = cutoff_gate.filter_forecast_payload(ready, CUTOFF)
     assert payload == ready
     assert dropped == []
@@ -130,8 +108,8 @@ def test_admit_passes_through_without_a_cutoff_and_rejects_plain_text():
     assert closed.trace["count"] == 1
 
 
-def test_admit_clips_a_series_and_records_a_resource_request():
-    """Ряд обрезается, запрос ресурса остаётся"""
+def test_admit_blocks_a_later_series_and_keeps_a_resource_request():
+    """Ряд новее отсечки закрыт целиком, запрос ресурса остаётся"""
     raw = json.dumps(
         {
             "series": [
@@ -139,15 +117,20 @@ def test_admit_clips_a_series_and_records_a_resource_request():
                     "title": "Brent",
                     "as_of": "2024-06-01",
                     "points": [{"date": "2024-05", "value": 1}, {"date": "2024-06", "value": 2}],
-                }
+                },
+                {
+                    "title": "Поздний",
+                    "as_of": "2026-12-01",
+                    "points": [{"date": "2024-05", "value": 1}],
+                },
             ]
         }
     )
     admitted = cutoff_gate.admit("read_series", raw, CUTOFF)
     series = json.loads(admitted.content)["series"]
-    assert len(series) == 1
-    assert series[0]["points"] == [{"date": "2024-05", "value": 1}]
-    assert series[0]["end"] == "2024-05"
+    assert [item["title"] for item in series] == ["Brent"]
+    assert series[0]["points"] == [{"date": "2024-05", "value": 1}, {"date": "2024-06", "value": 2}]
+    assert admitted.trace["kind"] == "gate"
 
     request = json.dumps({"recorded": True, "kind": "data"})
     kept = cutoff_gate.admit("request_resource", request, CUTOFF)
@@ -155,8 +138,8 @@ def test_admit_clips_a_series_and_records_a_resource_request():
     assert kept.dropped == []
 
 
-def test_chart_drops_an_open_month_and_marks_a_later_snapshot():
-    """График режет незакрытый месяц и помечает снимок новее отсечки"""
+def test_chart_blocks_a_snapshot_after_the_cutoff():
+    """График со снимком новее отсечки закрыт, более ранний снимок проходит целиком"""
     raw = json.dumps(
         {
             "shown": True,
@@ -173,12 +156,12 @@ def test_chart_drops_an_open_month_and_marks_a_later_snapshot():
     )
     admitted = cutoff_gate.admit("draw_chart", raw, CUTOFF)
     data = json.loads(admitted.content)
-    assert data["datasets"][0]["points"] == [{"x": "2024-05", "y": 80}]
-    assert data["datasets"][0]["end"] == "2024-05"
-    assert data["datasets"][0]["snapshot_after_cutoff"] is True
+    assert data["datasets"] == []
+    assert "раньше" in data["error"]
+    assert "snapshot_after_cutoff" not in admitted.content
     assert admitted.trace["kind"] == "gate"
 
-    future = json.dumps(
+    early = json.dumps(
         {
             "shown": True,
             "datasets": [
@@ -186,46 +169,37 @@ def test_chart_drops_an_open_month_and_marks_a_later_snapshot():
             ],
         }
     )
-    empty = cutoff_gate.admit("draw_chart", future, CUTOFF)
-    assert json.loads(empty.content)["datasets"] == []
-    assert empty.trace["count"] >= 1
+    kept = cutoff_gate.admit("draw_chart", early, CUTOFF)
+    body = json.loads(kept.content)
+    assert body["datasets"][0]["points"] == [{"x": "2024-06", "y": 1}]
+    assert kept.dropped == []
 
 
-def test_fetch_without_a_date_or_with_only_future_points_is_rejected():
-    """Скачанный ряд без даты снимка или только из будущего отвергается"""
+def test_fetch_without_a_date_or_after_the_cutoff_is_rejected():
+    """Скачанный ряд без даты или новее отсечки закрыт целиком"""
     no_date = json.dumps({"title": "Ряд", "points": [{"date": "2024-05", "value": 1}]})
     rejected = cutoff_gate.admit("fetch_dataset", no_date, CUTOFF)
-    assert "сторож" in json.loads(rejected.content)["error"]
+    assert "нет даты" in json.loads(rejected.content)["error"]
     assert rejected.trace["kind"] == "gate"
 
     future = json.dumps(
-        {"title": "Ряд", "as_of": "2024-05-01", "points": [{"date": "2024-06", "value": 1}]}
+        {"title": "Ряд", "as_of": "2024-06-16", "points": [{"date": "2024-05", "value": 1}]}
     )
     rejected = cutoff_gate.admit("fetch_dataset", future, CUTOFF)
-    assert "error" in json.loads(rejected.content)
+    assert "раньше" in json.loads(rejected.content)["error"]
+    assert "points" not in json.loads(rejected.content)
 
-    mixed = json.dumps(
+    ready = json.dumps(
         {
             "title": "Ряд",
-            "as_of": "2026-12-01",
+            "as_of": "2024-06-15",
             "points": [{"date": "2024-05", "value": 1}, {"date": "2024-06", "value": 2}],
         }
     )
-    kept = cutoff_gate.admit("fetch_dataset", mixed, CUTOFF)
+    kept = cutoff_gate.admit("fetch_dataset", ready, CUTOFF)
     data = json.loads(kept.content)
-    assert data["points"] == [{"date": "2024-05", "value": 1}]
-    assert data["snapshot_after_cutoff"] is True
-    assert "error" not in data
-
-
-def test_forecast_with_an_open_last_month_is_rejected():
-    """Прогноз с последней точкой в незакрытом месяце отвергается"""
-    payload, dropped = cutoff_gate.filter_forecast_payload(
-        {"model_id": "brent-arima", "knowledge_date": "2024-05", "last": {"date": "2024-06"}},
-        CUTOFF,
-    )
-    assert "Последняя точка" in payload["error"]
-    assert dropped
+    assert data["points"] == [{"date": "2024-05", "value": 1}, {"date": "2024-06", "value": 2}]
+    assert kept.dropped == []
 
 
 def test_rejection_message_lists_models_that_still_fit():

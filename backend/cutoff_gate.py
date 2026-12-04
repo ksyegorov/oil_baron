@@ -1,37 +1,23 @@
-"""Сторож проверочного режима: в контекст агента попадает только то, что не новее отсечки.
+"""Сторож проверочного режима.
 
-Защита двухслойная. Источники сами ищут и режут данные по дате отсечки.
-`admit()` перепроверяет каждый JSON перед сообщением `role=tool`.
+Правило одно. У элемента одна дата в данных: `published` у новости и отчёта,
+`knowledge_date` у модели, `as_of` у ряда. Если даты нет или она позже отсечки
+сессии, элемент агенту не отдаётся. Текст и отдельные точки сторож не читает:
+дату он не угадывает.
 
-Правило одно: нет даты — нет доступа. Даты лежат в метаданных на диске
-(`published` у отчёта, `as_of` у ряда, `knowledge_date` у модели, cut-off LLM
-в `.env`). Сторож их не угадывает.
+`clip_series_index` — не этот фильтр. Им прогноз берёт месяцы, которые к
+отсечке уже закончились, и заново считает модель. Агенту при этом отдаётся
+модель со своей `knowledge_date`, а не файл ряда.
 """
 
 import json
-import re
 from calendar import monthrange
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 
 import pandas as pd
 
 TRACE_DETAILS = 8
-
-RU_MONTHS = {
-    "января": 1, "февраля": 2, "марта": 3, "апреля": 4, "мая": 5, "июня": 6,
-    "июля": 7, "августа": 8, "сентября": 9, "октября": 10, "ноября": 11, "декабря": 12,
-}
-EN_MONTHS = {
-    "january": 1, "february": 2, "march": 3, "april": 4, "may": 5, "june": 6,
-    "july": 7, "august": 8, "september": 9, "october": 10, "november": 11, "december": 12,
-}
-
-# Только полные даты с днём. «к 2030 году» и «ноябрь 2026» — горизонт, не след будущего.
-_ISO = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
-_DOTTED = re.compile(r"\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b")
-_RU = re.compile(r"\b(\d{1,2})\s+(" + "|".join(RU_MONTHS) + r")\s+(\d{4})\b", re.IGNORECASE)
-_EN = re.compile(r"\b(" + "|".join(EN_MONTHS) + r")\s+(\d{1,2}),\s+(\d{4})\b", re.IGNORECASE)
 
 
 @dataclass
@@ -63,7 +49,7 @@ def parse_cutoff(value) -> date | None:
 
 
 def knowledge_end(value) -> date | None:
-    """Последний день, который артефакт мог видеть.
+    """День, до которого элемент что-то знает.
 
     `YYYY-MM` значит весь месяц: cut-off «2025-06» — это 30 июня, не 1 июня.
     Иначе модель прошла бы проверку с отсечкой 15 июня.
@@ -81,10 +67,15 @@ def parse_llm_cutoff(value) -> date | None:
     return knowledge_end(value)
 
 
+def blocked(element_date: date | None, cutoff: date) -> bool:
+    """Элемент закрыт, когда даты нет или она позже отсечки сессии."""
+    return element_date is None or element_date > cutoff
+
+
 def check_llm(cutoff_llm: date | None, session_cutoff: date) -> tuple[bool, str]:
-    if cutoff_llm is None:
-        return False, "у выбранной модели не указан cut-off в LLMS (третья колонка)"
-    if cutoff_llm > session_cutoff:
+    if blocked(cutoff_llm, session_cutoff):
+        if cutoff_llm is None:
+            return False, "у выбранной модели не указан cut-off в LLMS (третья колонка)"
         return (
             False,
             f"cut-off модели ({cutoff_llm.isoformat()}) позже отсечки сессии "
@@ -113,25 +104,12 @@ def parse_month_label(label: str) -> date | None:
     return None
 
 
-def clip_series_points(points: list, cutoff: date) -> tuple[list[dict], list[str]]:
-    kept: list[dict] = []
-    reasons: list[str] = []
-    for point in points or []:
-        if not isinstance(point, dict):
-            reasons.append("точка не объект")
-            continue
-        month = parse_month_label(str(point.get("x") or point.get("date") or ""))
-        if month is None:
-            reasons.append("точка без даты")
-            continue
-        if not month_allowed(month, cutoff):
-            reasons.append(f"месяц {month:%Y-%m} ещё не завершён к отсечке")
-            continue
-        kept.append(point)
-    return kept, reasons
-
-
 def clip_series_index(series: pd.Series, cutoff: date) -> pd.Series:
+    """Оставляет месяцы, которые к отсечке уже закончились.
+
+    Это окно для пересчёта модели, не ответ агенту. Среднее за июнь при
+    отсечке 15 июня ещё не опубликовано, поэтому июнь в окно не входит.
+    """
     if series.empty:
         return series
     keep = []
@@ -147,32 +125,6 @@ def clip_series_index(series: pd.Series, cutoff: date) -> pd.Series:
     return series.loc[keep]
 
 
-def dates_in_text(text: str) -> list[date]:
-    found: list[date] = []
-    if not text:
-        return found
-    for match in _ISO.finditer(text):
-        _add(found, int(match.group(1)), int(match.group(2)), int(match.group(3)))
-    for match in _DOTTED.finditer(text):
-        _add(found, int(match.group(3)), int(match.group(2)), int(match.group(1)))
-    for match in _RU.finditer(text):
-        _add(found, int(match.group(3)), RU_MONTHS[match.group(2).lower()], int(match.group(1)))
-    for match in _EN.finditer(text):
-        _add(found, int(match.group(3)), EN_MONTHS[match.group(1).lower()], int(match.group(2)))
-    return found
-
-
-def _add(found: list[date], year: int, month: int, day: int) -> None:
-    try:
-        found.append(date(year, month, day))
-    except ValueError:
-        return
-
-
-def text_has_future_date(text: str, cutoff: date) -> bool:
-    return any(item > cutoff for item in dates_in_text(text))
-
-
 def _drop(reason: str, detail: str = "") -> dict:
     row = {"reason": reason}
     if detail:
@@ -180,143 +132,101 @@ def _drop(reason: str, detail: str = "") -> dict:
     return row
 
 
-def _parse_datetime(text: str) -> datetime | None:
-    text = (text or "").strip()
-    if not text:
-        return None
-    if text.endswith(" UTC"):
-        text = text[: -len(" UTC")]
-    try:
-        return datetime.strptime(text, "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
-    except ValueError:
-        pass
-    parsed = parse_cutoff(text)
-    if parsed is None:
-        return None
-    return datetime.combine(parsed, datetime.min.time(), tzinfo=timezone.utc)
+def _label(item: dict) -> str:
+    for key in ("title", "model_id", "id"):
+        text = str(item.get(key) or "").strip()
+        if text:
+            return text
+    return ""
+
+
+def _closed_error(when: date | None, cutoff: date) -> str:
+    if when is None:
+        return "Элемент закрыт: у него нет даты."
+    return (
+        f"Элемент закрыт: отсечка {cutoff.isoformat()} раньше его даты {when.isoformat()}."
+    )
+
+
+def filter_dated_items(
+    items: list, cutoff: date, date_key: str
+) -> tuple[list[dict], list[dict]]:
+    """Оставляет элементы, чья дата не позже отсечки."""
+    kept: list[dict] = []
+    dropped: list[dict] = []
+    for item in items or []:
+        if not isinstance(item, dict):
+            dropped.append(_drop("элемент не объект"))
+            continue
+        when = knowledge_end(item.get(date_key))
+        if blocked(when, cutoff):
+            reason = "нет даты" if when is None else "отсечка раньше даты элемента"
+            dropped.append(_drop(reason, _label(item)))
+            continue
+        kept.append(item)
+    return kept, dropped
 
 
 def filter_news_payload(data: dict, cutoff: date) -> tuple[dict, list[dict]]:
-    dropped: list[dict] = []
-    items = []
-    for item in data.get("items") or []:
-        if not isinstance(item, dict):
-            continue
-        published = _parse_datetime(str(item.get("published") or ""))
-        title = str(item.get("title") or "")
-        if published is None:
-            dropped.append(_drop("нет даты публикации", title))
-            continue
-        if published.date() > cutoff:
-            dropped.append(_drop("позже отсечки", title))
-            continue
-        block = " ".join(str(item.get(key) or "") for key in ("title", "summary"))
-        if text_has_future_date(block, cutoff):
-            dropped.append(_drop("в тексте дата позже отсечки", title))
-            continue
-        items.append(item)
+    if data.get("error"):
+        return data, []
+    items, dropped = filter_dated_items(data.get("items") or [], cutoff, "published")
     out = dict(data)
     out["items"] = items
     return out, dropped
 
 
-def filter_documents_payload(data: dict, cutoff: date, published_by_doc: dict[str, str]) -> tuple[dict, list[dict]]:
-    dropped: list[dict] = []
-    fragments = []
-    for frag in data.get("fragments") or []:
-        if not isinstance(frag, dict):
-            continue
-        title = str(frag.get("title") or "")
-        doc_id = str(frag.get("document_id") or "")
-        published = knowledge_end(published_by_doc.get(doc_id)) if doc_id else None
-        if published is None:
-            dropped.append(_drop("у отчёта нет даты публикации", title))
-            continue
-        if published > cutoff:
-            dropped.append(_drop("отчёт новее отсечки", title))
-            continue
-        if text_has_future_date(str(frag.get("text") or ""), cutoff):
-            dropped.append(_drop("в фрагменте дата позже отсечки", title))
-            continue
-        fragments.append(frag)
+def filter_documents_payload(data: dict, cutoff: date) -> tuple[dict, list[dict]]:
+    if data.get("error"):
+        return data, []
+    fragments, dropped = filter_dated_items(data.get("fragments") or [], cutoff, "published")
     out = dict(data)
     out["fragments"] = fragments
     return out, dropped
 
 
-def _clip_blocks(blocks: list, cutoff: date) -> tuple[list[dict], list[dict]]:
-    dropped: list[dict] = []
-    kept = []
-    for block in blocks or []:
-        if not isinstance(block, dict):
-            continue
-        label = str(block.get("title") or block.get("id") or "")
-        as_of = parse_cutoff(block.get("as_of"))
-        if as_of is None:
-            dropped.append(_drop("у ряда нет даты снимка as_of", label))
-            continue
-        points, reasons = clip_series_points(block.get("points") or [], cutoff)
-        for reason in reasons:
-            dropped.append(_drop(reason, label))
-        if not points:
-            dropped.append(_drop("ряд пуст после обрезки", label))
-            continue
-        block = dict(block)
-        block["points"] = points
-        block["start"] = points[0].get("x") or points[0].get("date")
-        block["end"] = points[-1].get("x") or points[-1].get("date")
-        if as_of > cutoff:
-            block["snapshot_after_cutoff"] = True
-        kept.append(block)
-    return kept, dropped
-
-
-def filter_series_payload(data: dict, cutoff: date) -> tuple[dict, list[dict]]:
-    series, dropped = _clip_blocks(data.get("series") or [], cutoff)
+def filter_blocks(data: dict, cutoff: date, key: str) -> tuple[dict, list[dict]]:
+    """Ряд и график: дата элемента — `as_of`. Поздний снимок закрывает блок целиком."""
+    if data.get("error") or not data.get(key):
+        return data, []
+    blocks, dropped = filter_dated_items(data.get(key) or [], cutoff, "as_of")
     out = dict(data)
-    out["series"] = series
+    out[key] = blocks
+    if dropped and not blocks:
+        out["error"] = _closed_error(_first_date(data.get(key) or [], "as_of", cutoff), cutoff)
     return out, dropped
+
+
+def _first_date(items: list, date_key: str, cutoff: date) -> date | None:
+    """Дата для текста ошибки: первая, из-за которой элемент закрыт."""
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        when = knowledge_end(item.get(date_key))
+        if blocked(when, cutoff):
+            return when
+    return None
 
 
 def filter_forecast_payload(data: dict, cutoff: date) -> tuple[dict, list[dict]]:
-    if data.get("error"):
-        return data, []
-    knowledge = knowledge_end(data.get("knowledge_date"))
-    if knowledge is None:
-        return {"error": "У модели нет knowledge_date. В проверочном режиме она недоступна."}, [
-            _drop("нет knowledge_date", str(data.get("model_id") or ""))
-        ]
-    if knowledge > cutoff:
-        return {"error": "Дата знаний модели позже отсечки сессии."}, [
-            _drop("модель новее отсечки", str(data.get("model_id") or ""))
-        ]
-    last = parse_month_label(str((data.get("last") or {}).get("date") or ""))
-    if last is None or not month_allowed(last, cutoff):
-        return {"error": "Последняя точка ряда недоступна на дату отсечки."}, [
-            _drop("последняя точка ряда позже допустимого месяца")
-        ]
-    return data, []
-
-
-def filter_chart_payload(data: dict, cutoff: date) -> tuple[dict, list[dict]]:
-    if not data.get("datasets"):
-        return data, []
-    blocks, dropped = _clip_blocks(data.get("datasets") or [], cutoff)
-    out = dict(data)
-    out["datasets"] = blocks
-    return out, dropped
+    return _filter_one(data, cutoff, "knowledge_date")
 
 
 def filter_fetch_payload(data: dict, cutoff: date) -> tuple[dict, list[dict]]:
+    return _filter_one(data, cutoff, "as_of")
+
+
+def _filter_one(data: dict, cutoff: date, date_key: str) -> tuple[dict, list[dict]]:
     if data.get("error"):
         return data, []
-    blocks, dropped = _clip_blocks([data], cutoff)
-    if not blocks:
-        return {"error": "Скачанный ряд не прошёл сторож отсечки."}, dropped
-    return blocks[0], dropped
+    when = knowledge_end(data.get(date_key))
+    if blocked(when, cutoff):
+        reason = "нет даты" if when is None else "отсечка раньше даты элемента"
+        return {"error": _closed_error(when, cutoff)}, [_drop(reason, _label(data))]
+    return data, []
 
 
-def admit(name: str, content: str, cutoff: date | None, *, published_by_doc: dict[str, str] | None = None) -> Admitted:
+def admit(name: str, content: str, cutoff: date | None) -> Admitted:
     """Пропускает JSON результата. Без отсечки ничего не меняет."""
     if cutoff is None:
         return Admitted(content=content, dropped=[], trace={})
@@ -324,7 +234,7 @@ def admit(name: str, content: str, cutoff: date | None, *, published_by_doc: dic
         data = json.loads(content)
     except json.JSONDecodeError:
         dropped = [_drop("ответ функции не JSON")]
-        payload = {"error": "Ответ функции отклонён: в проверочном режиме нужен JSON с датами."}
+        payload = {"error": "Ответ функции отклонён: в проверочном режиме нужен JSON с датой элемента."}
         return Admitted(
             content=json.dumps(payload, ensure_ascii=False),
             dropped=dropped,
@@ -341,26 +251,21 @@ def admit(name: str, content: str, cutoff: date | None, *, published_by_doc: dic
     if name == "search_news":
         data, dropped = filter_news_payload(data, cutoff)
     elif name == "search_documents":
-        data, dropped = filter_documents_payload(data, cutoff, published_by_doc or {})
+        data, dropped = filter_documents_payload(data, cutoff)
     elif name == "read_series":
-        data, dropped = filter_series_payload(data, cutoff)
+        data, dropped = filter_blocks(data, cutoff, "series")
     elif name == "forecast_price":
         data, dropped = filter_forecast_payload(data, cutoff)
     elif name == "draw_chart":
-        data, dropped = filter_chart_payload(data, cutoff)
+        data, dropped = filter_blocks(data, cutoff, "datasets")
     elif name == "fetch_dataset":
         data, dropped = filter_fetch_payload(data, cutoff)
-    elif name in ("request_resource", "request_model_load"):
-        pass
-    elif text_has_future_date(content, cutoff):
-        data = {"error": "Ответ функции содержит дату позже отсечки и отклонён."}
-        dropped = [_drop("в ответе дата позже отсечки")]
     text = json.dumps(data, ensure_ascii=False)
     return Admitted(content=text, dropped=dropped, trace=_trace(name, dropped) if dropped else {})
 
 
 def _trace(name: str, dropped: list[dict]) -> dict:
-    lines = [f"Функция `{name}`: отсечено элементов — {len(dropped)}."]
+    lines = [f"Функция `{name}`: закрыто элементов — {len(dropped)}."]
     for row in dropped[:TRACE_DETAILS]:
         detail = row.get("detail") or ""
         lines.append(f"- {row['reason']}" + (f": {detail}" if detail else ""))

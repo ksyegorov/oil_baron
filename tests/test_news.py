@@ -328,11 +328,68 @@ def test_web_request_uses_the_shared_address(monkeypatch):
     def post(url, **kwargs):
         seen["url"] = url
         seen["auth"] = kwargs["headers"]["Authorization"]
+        seen["proxies"] = kwargs["proxies"]
         return Response()
 
+    monkeypatch.delenv("LLM_PROXY", raising=False)
     monkeypatch.setattr(news.requests, "post", post)
     results, error = news._web_request("brent", "secret", 5)
     assert results == []
     assert error == ""
     assert seen["url"] == "https://llm.example/v1/tools/search"
     assert seen["auth"] == "Bearer secret"
+    assert seen["proxies"] is None
+
+
+def test_feed_request_uses_the_llm_proxy(monkeypatch):
+    """Лента идёт через LLM_PROXY, если он задан, и напрямую, если переменная пуста"""
+    seen = {}
+
+    class Response:
+        content = b"<rss></rss>"
+
+        def raise_for_status(self):
+            return None
+
+    def get(url, **kwargs):
+        seen["url"] = url
+        seen["proxies"] = kwargs["proxies"]
+        return Response()
+
+    monkeypatch.setattr(news.requests, "get", get)
+    monkeypatch.delenv("LLM_PROXY", raising=False)
+    news._get("https://oilprice.com/rss")
+    assert seen["url"] == "https://oilprice.com/rss"
+    assert seen["proxies"] is None
+    monkeypatch.setenv("LLM_PROXY", "http://127.0.0.1:8888")
+    news._get("https://oilprice.com/rss")
+    assert seen["proxies"] == {
+        "http": "http://127.0.0.1:8888",
+        "https": "http://127.0.0.1:8888",
+    }
+
+
+def test_web_request_uses_the_llm_proxy(monkeypatch):
+    """Веб-поиск на API модели идёт через LLM_PROXY, если он задан"""
+    monkeypatch.setenv("LLM_BASE_URL", "https://llm.example")
+    monkeypatch.setenv("LLM_PROXY", "http://127.0.0.1:8888")
+    seen = {}
+
+    class Response:
+        status_code = 200
+        ok = True
+        text = ""
+
+        def json(self):
+            return {"results": []}
+
+    def post(url, **kwargs):
+        seen["proxies"] = kwargs["proxies"]
+        return Response()
+
+    monkeypatch.setattr(news.requests, "post", post)
+    news._web_request("brent", "secret", 5)
+    assert seen["proxies"] == {
+        "http": "http://127.0.0.1:8888",
+        "https": "http://127.0.0.1:8888",
+    }

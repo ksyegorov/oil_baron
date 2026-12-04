@@ -14,6 +14,11 @@
     "reason": "развлекательно-новостной телеканал",
     "rated": "2026-11-30"
   },
+  "360angola.com": {
+    "reliable": false,
+    "reason": "неизвестный сайт без репутации",
+    "rated": "2026-12-03"
+  },
   "aif.ru": {
     "reliable": false,
     "reason": "Таблоид, низкая достоверность фактов",
@@ -28,6 +33,11 @@
     "reliable": true,
     "reason": "Информагентство АК&М, отраслевые данные",
     "rated": "2026-11-30"
+  },
+  "alfa-investor.ru": {
+    "reliable": false,
+    "reason": "брокерский блог, не источник фактов",
+    "rated": "2026-12-03"
   },
   "anews.az": {
     "reliable": false,
@@ -164,6 +174,11 @@
     "reason": "неизвестный сайт, нет данных о редакции",
     "rated": "2026-11-30"
   },
+  "crudeoilprice.org": {
+    "reliable": false,
+    "reason": "неизвестный агрегатор без редакции",
+    "rated": "2026-12-03"
+  },
   "cruxinvestor.com": {
     "reliable": false,
     "reason": "инвесторский блог, не отраслевое СМИ",
@@ -209,6 +224,11 @@
     "reason": "Ведущее деловое СМИ Индии",
     "rated": "2026-11-30"
   },
+  "egyptoil-gas.com": {
+    "reliable": false,
+    "reason": "неизвестное отраслевое издание без репутации",
+    "rated": "2026-12-03"
+  },
   "elar.urfu.ru": {
     "reliable": true,
     "reason": "репозиторий университета, научные публикации",
@@ -238,6 +258,11 @@
     "reliable": true,
     "reason": "отраслевое энергетическое издание с редакцией",
     "rated": "2026-11-30"
+  },
+  "energynewsbeat.co": {
+    "reliable": false,
+    "reason": "неизвестный новостной сайт без редакции",
+    "rated": "2026-12-03"
   },
   "energynow.ca": {
     "reliable": false,
@@ -349,6 +374,11 @@
     "reason": "спортивное СМИ, не по теме",
     "rated": "2026-11-30"
   },
+  "ftmercati.com": {
+    "reliable": false,
+    "reason": "неизвестный сайт, вероятно перепечатка",
+    "rated": "2026-12-03"
+  },
   "fullavantenews.com": {
     "reliable": false,
     "reason": "Малоизвестный сайт без редакции",
@@ -418,6 +448,11 @@
     "reliable": false,
     "reason": "криптобиржа, не источник фактов",
     "rated": "2026-11-30"
+  },
+  "ief.org": {
+    "reliable": true,
+    "reason": "Международный энергетический форум, официальная организация",
+    "rated": "2026-12-03"
   },
   "imcalerts.org": {
     "reliable": false,
@@ -674,6 +709,11 @@
     "reason": "неизвестный агрегатор, нет редакции",
     "rated": "2026-11-30"
   },
+  "newsquawk.com": {
+    "reliable": true,
+    "reason": "профессиональное агентство рыночных новостей",
+    "rated": "2026-12-03"
+  },
   "ng.investing.com": {
     "reliable": true,
     "reason": "финансовый портал с рыночными данными",
@@ -699,10 +739,25 @@
     "reason": "неизвестный сайт без репутации",
     "rated": "2026-11-30"
   },
+  "petroeyes.com": {
+    "reliable": false,
+    "reason": "неизвестный сайт без репутации",
+    "rated": "2026-12-03"
+  },
   "pluang.com": {
     "reliable": false,
     "reason": "брокерская платформа, не СМИ",
     "rated": "2026-11-30"
+  },
+  "prc-brokers.com": {
+    "reliable": false,
+    "reason": "брокерский сайт, не источник фактов",
+    "rated": "2026-12-03"
+  },
+  "prcbroker.net": {
+    "reliable": false,
+    "reason": "брокерский сайт, не источник фактов",
+    "rated": "2026-12-03"
   },
   "priceofoil.com": {
     "reliable": false,
@@ -729,6 +784,11 @@
     "reason": "деловой раздел газеты с редакцией",
     "rated": "2026-11-30"
   },
+  "publicnow.com": {
+    "reliable": true,
+    "reason": "агрегатор официальных пресс-релизов компаний",
+    "rated": "2026-12-03"
+  },
   "qz.com": {
     "reliable": true,
     "reason": "деловое издание Quartz с редакцией",
@@ -743,6 +803,11 @@
     "reliable": true,
     "reason": "Азербайджанское информагентство с редакцией",
     "rated": "2026-11-30"
+  },
+  "rigandrefinery.com": {
+    "reliable": false,
+    "reason": "неизвестное отраслевое издание без репутации",
+    "rated": "2026-12-03"
   },
   "ru.apa.az": {
     "reliable": true,
@@ -779,6 +844,11 @@
     "reason": "малоизвестное местное новостное агентство",
     "rated": "2026-12-01"
   },
+  "samuelandcotrading.com": {
+    "reliable": false,
+    "reason": "торговая компания, не медиа",
+    "rated": "2026-12-03"
+  },
   "sankcii.lursoft.lv": {
     "reliable": true,
     "reason": "официальный реестр санкций Латвии",
@@ -808,6 +878,16 @@
     "reliable": false,
     "reason": "отраслевой блог без ясной редакции",
     "rated": "2026-11-30"
+  },
+  "stocknow.ai": {
+    "reliable": false,
+    "reason": "ИИ-контент без редакции",
+    "rated": "2026-12-03"
+  },
+  "storagecurve.com": {
+    "reliable": false,
+    "reason": "неизвестный аналитический сайт без репутации",
+    "rated": "2026-12-03"
   },
   "tankermap.com": {
     "reliable": false,

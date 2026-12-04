@@ -11,13 +11,13 @@ import os
 import re
 import tempfile
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from openai import OpenAI
 
 from backend import agent, documents, forecast, news
+from backend.llm_env import openai_client_kwargs
 
 # Пока флаг выключен, запись списка моделей попала бы в data/forecast/state.json.
 isolated = False
@@ -61,7 +61,11 @@ class Report:
     def __init__(self, llm: agent.LLM, logger: logging.Logger):
         self.llm = llm
         self.logger = logger
-        self.client = OpenAI(api_key=llm.api_key, base_url=llm.base_url, timeout=180.0)
+        self.client = OpenAI(
+            api_key=llm.api_key,
+            base_url=llm.base_url,
+            **openai_client_kwargs(timeout=180.0),
+        )
         self.checks: list[Check] = []
 
     def line(self, message: str) -> None:
@@ -103,6 +107,8 @@ class Report:
                 self.line(f"  {step.get('title')}")
             elif kind == "review":
                 self.line(f"  проверка fits={step.get('fits')} {clip(step.get('text') or '', 200)}")
+            elif kind == "audit":
+                self.line(f"  цифры ok={step.get('ok')} {clip(step.get('text') or '', 200)}")
             elif kind == "note":
                 self.line(f"  заметка: {step.get('title')}")
             elif kind == "reasoning":
@@ -211,7 +217,7 @@ def collect(llm: agent.LLM, question: str, mode: str) -> Turn:
         for event in agent.reply(llm, messages, sources, mode):
             events.append(event)
     except Exception as exc:
-        error = str(exc).splitlines()[0][:500]
+        error = " ".join(agent.explain_model_error(exc, llm).split())[:500]
     turn = assemble(events)
     turn.question = question
     turn.error = error
@@ -226,7 +232,10 @@ def ask(report: Report, question: str, mode: str) -> Turn:
     try:
         turn = collect(report.llm, question, mode)
     except Exception as exc:
-        turn = Turn(question=question, error=str(exc).splitlines()[0][:500])
+        turn = Turn(
+            question=question,
+            error=" ".join(agent.explain_model_error(exc, report.llm).split())[:500],
+        )
     report.show(turn)
     return turn
 
@@ -312,127 +321,6 @@ def days_of(step: dict) -> int | None:
         return int(raw)
     except (TypeError, ValueError):
         return None
-
-
-# Дата в заголовке (`01.12.2026`) совпадает с шаблоном десятичной, если смотреть
-# только первые две группы. Для проверки цифр поставки и цены её вырезаем заранее.
-_CALENDAR_DATE = re.compile(r"\d{1,2}[.,]\d{1,2}[.,]\d{2,4}")
-# `30.11` без года. Запятая здесь не дата: в ответе ею пишут десятичную.
-_SHORT_DATE = re.compile(r"(?<!\d)(\d{2})\.(\d{2})(?!\d)")
-# Сразу после числа единица — это величина, даже если рядом стоит календарная дата.
-_UNIT_AFTER = re.compile(r"^\s*(?:usd|долл|барр|млн|тыс|%|проц)", re.IGNORECASE)
-# Подпись, без которой сумму и разность двух чисел материала не принимаем.
-_GAP_WORD = re.compile(r"разрыв|разниц|минус|сумм|зазор|спред", re.IGNORECASE)
-
-
-def _without_dates(text: str) -> str:
-    """Полная дата и день.месяц без года рядом с ней. Место в строке сохраняется."""
-    raw = text or ""
-    chars = list(raw)
-    full_spans = [match.span() for match in _CALENDAR_DATE.finditer(raw)]
-    for start, end in full_spans:
-        for index in range(start, end):
-            chars[index] = " "
-    for match in _SHORT_DATE.finditer(raw):
-        start, end = match.span()
-        if any(left <= start and end <= right for left, right in full_spans):
-            continue
-        day, month = int(match.group(1)), int(match.group(2))
-        if not (1 <= day <= 31 and 1 <= month <= 12):
-            continue
-        if _UNIT_AFTER.match(raw[end:end + 12]):
-            continue
-        window = raw[max(0, start - 24):min(len(raw), end + 32)]
-        if _CALENDAR_DATE.search(window):
-            for index in range(start, end):
-                chars[index] = " "
-    return "".join(chars)
-
-
-def decimals(text: str) -> list[str]:
-    """Десятичные в тексте. Календарная дата десятичной не считается.
-
-    Полная дата `01.12.2026` вырезается всегда. `30.11` без года — тоже, если
-    рядом есть полная дата и сразу после числа нет единицы измерения.
-    """
-    masked = _without_dates(text or "")
-    return [item.replace(",", ".") for item in re.findall(r"\d+[.,]\d+", masked)]
-
-
-def decimal_in(text: str, number: str) -> bool:
-    """То же значение в тексте: отброшенный хвост или перевод тыс. ↔ млн барр./сут.
-
-    Разница, сумма и среднее сами здесь не находятся: в тексте должны лежать они,
-    а не только слагаемые. Подписанную сумму и модуль разности смотрит
-    `decimal_from_pair`.
-    """
-    target = _decimal(number)
-    if target is None:
-        return False
-    places = _decimal_places(number)
-    folded = _without_dates(text or "").replace(",", ".")
-    for raw in re.findall(r"\d+(?:\.\d+)?", folded):
-        source = _decimal(raw)
-        if source is None:
-            continue
-        for scaled in (source, source / Decimal(1000), source * Decimal(1000)):
-            if _rounded(scaled, places) == _rounded(target, places):
-                return True
-    return False
-
-
-def decimal_from_pair(answer: str, blob: str, number: str) -> bool:
-    """Сумма или модуль разности двух чисел ответа, которые уже есть в материале.
-
-    Среднее не считается. Фраза должна называть разрыв, разницу, минус, сумму,
-    зазор или спред: голое новое число рядом с двумя другими не проходит.
-    """
-    target = _decimal(number)
-    if target is None or not _near_gap_word(answer, number):
-        return False
-    places = _decimal_places(number)
-    grounded: list[Decimal] = []
-    for raw in decimals(answer):
-        if not decimal_in(blob, raw):
-            continue
-        value = _decimal(raw)
-        if value is not None:
-            grounded.append(value)
-    rounded_target = _rounded(target, places)
-    for index, left in enumerate(grounded):
-        for right in grounded[index + 1:]:
-            for combo in (abs(left - right), abs(left + right)):
-                if _rounded(combo, places) == rounded_target:
-                    return True
-    return False
-
-
-def _near_gap_word(text: str, number: str) -> bool:
-    token = re.escape(number).replace(r"\.", r"[.,]")
-    for match in re.finditer(rf"(?<!\d){token}(?!\d)", text or ""):
-        window = (text or "")[max(0, match.start() - 180):match.end() + 40]
-        if _GAP_WORD.search(window):
-            return True
-    return False
-
-
-def _decimal(number: str) -> Decimal | None:
-    try:
-        return Decimal(str(number).replace(",", "."))
-    except (InvalidOperation, ValueError):
-        return None
-
-
-def _decimal_places(number: str) -> int:
-    normalized = str(number).replace(",", ".")
-    if "." not in normalized:
-        return 0
-    return len(normalized.split(".", 1)[1])
-
-
-def _rounded(value: Decimal, places: int) -> Decimal:
-    quantum = Decimal(1).scaleb(-places)
-    return value.quantize(quantum, rounding=ROUND_HALF_UP)
 
 
 def mentions(text: str, number: float, places: int = 1) -> bool:

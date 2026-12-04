@@ -10,11 +10,54 @@ def test_trace_label_and_json(ui):
     assert ui.trace_label([]) == "Ход работы"
     assert "вызовов: 1" in ui.trace_label([{"kind": "call"}])
     assert "рассуждение" in ui.trace_label([{"kind": "reasoning", "text": "думаю"}])
+    failed = [{"kind": "note", "title": "Ошибка", "text": "нет сети"}]
+    assert ui.trace_label(failed) == "Ход работы · ошибка"
+    assert ui.trace_opened(failed)
+    assert not ui.trace_opened([{"kind": "call"}])
+    assert ui.trace_opened([{"kind": "call"}], debug=True)
     assert "а" in ui.pretty_json('{"а": 1}')
     assert ui.pretty_json("не json") == "не json"
     assert ui.arguments_broken("{")
     assert not ui.arguments_broken("{}")
     assert "`brent`" == ui.inline_code("brent")
+    stopped = [{"kind": "note", "title": "Остановлено", "text": "Ход остановлен."}]
+    assert ui.trace_opened(stopped)
+    assert ui.trace_label(stopped) == "Ход работы · остановлен"
+    clarified = [{"kind": "note", "title": "Уточнение", "text": "только Brent"}]
+    assert "уточнение" in ui.trace_label(clarified)
+
+
+def test_fold_events_keeps_a_partial_answer(ui):
+    """Живой ход склеивает токены, а пустой обрыв получает короткую реплику"""
+    folded = ui.fold_events(
+        [
+            ui.ReasoningChunk("дум"),
+            ui.ReasoningChunk("аю"),
+            "Цена ",
+            {"kind": "reset_answer"},
+            {"kind": "note", "title": "Остановлено", "text": "Ход остановлен."},
+        ]
+    )
+    assert folded.revising
+    assert folded.answer == ""
+    assert folded.trace[0] == {"kind": "reasoning", "text": "думаю"}
+    assert folded.trace[-1]["title"] == "Остановлено"
+    saved = ui.saved_reply(folded, "")
+    assert saved is not None
+    assert saved["content"] == "Остановлено."
+    assert saved["trace"][-1]["title"] == "Остановлено"
+
+    kept = ui.fold_events(["42", ui.ReasoningChunk("хвост")])
+    assert kept.answer == "42"
+    assert kept.trace[-1]["text"] == "хвост"
+    assert ui.saved_reply(kept, "только Brent")["content"] == "42"
+
+    paused = ui.saved_reply(ui.fold_events([]), "только Brent")
+    assert paused is not None
+    assert paused["content"] == "Ход прерван, чтобы учесть уточнение."
+    failed = ui.fold_events(["кусок"], error="нет сети")
+    assert failed.answer == "кусок"
+    assert failed.trace[-1] == {"kind": "note", "title": "Ошибка", "text": "нет сети"}
 
 
 def test_legacy_search_lines_move_into_the_trace(ui):

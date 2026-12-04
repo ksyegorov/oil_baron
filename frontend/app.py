@@ -11,6 +11,8 @@ import html
 import json
 import os
 import sys
+import threading
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
@@ -23,16 +25,22 @@ if str(REPO) not in sys.path:
 import pandas as pd
 import streamlit as st
 
-from backend import charts, cutoff_gate, documents, forecast, news, tool_markup
+from backend import charts, claims, cutoff_gate, documents, forecast, news, tool_markup
 from backend.llm_env import BASE_URL_ENV
 from backend.agent import (
+    CLARIFY_TITLE,
     LLM,
     SEARCH_MODES,
+    STOP_TITLE,
     ReasoningChunk,
-    TurnResult,
+    TurnControl,
+    TurnInterrupted,
     active_session,
     add_session,
     delete_session,
+    explain_model_error,
+    interrupt_note,
+    interrupted_text,
     llm_cutoff_date,
     load_llms,
     read_store,
@@ -46,17 +54,29 @@ from backend.agent import (
 UI_CSS_PATH = Path(__file__).resolve().parent / "ui.css"
 
 
-# Как часто перерисовывать растущее рассуждение. На каждый токен блок мигал бы.
-REASONING_PAINT_EVERY = 400
+def trace_opened(steps: list[dict], *, debug: bool = False) -> bool:
+    """В отладке ход раскрыт. Иначе его открывают ошибка и обрыв, остальное свёрнуто."""
+    if debug:
+        return True
+    titles = {"Ошибка", STOP_TITLE, CLARIFY_TITLE}
+    return any(step.get("kind") == "note" and step.get("title") in titles for step in steps)
 
 
 def trace_label(steps: list[dict]) -> str:
     calls = sum(step.get("kind") == "call" for step in steps)
     if calls:
-        return f"Ход работы · вызовов: {calls}"
-    if any(step.get("kind") == "reasoning" for step in steps):
-        return "Ход работы · рассуждение"
-    return "Ход работы"
+        label = f"Ход работы · вызовов: {calls}"
+    elif any(step.get("kind") == "reasoning" for step in steps):
+        label = "Ход работы · рассуждение"
+    else:
+        label = "Ход работы"
+    if any(step.get("kind") == "note" and step.get("title") == "Ошибка" for step in steps):
+        return f"{label} · ошибка"
+    if any(step.get("kind") == "note" and step.get("title") == STOP_TITLE for step in steps):
+        return f"{label} · остановлен"
+    if any(step.get("kind") == "note" and step.get("title") == CLARIFY_TITLE for step in steps):
+        return f"{label} · уточнение"
+    return label
 
 
 def pretty_json(text: str) -> str:
@@ -78,21 +98,35 @@ def arguments_broken(text: str) -> bool:
     return False
 
 
-def show_trace(steps: list[dict], *, key: str | None = None) -> None:
+def show_trace(
+    steps: list[dict],
+    *,
+    key: str | None = None,
+    user_text: str = "",
+) -> None:
     for index, step in enumerate(steps):
         if index:
             st.divider()
         step_key = f"{key}_{index}" if key else None
-        show_step(step, key=step_key)
+        show_step(step, key=step_key, trace=steps, user_text=user_text)
 
 
-def show_step(step: dict, *, key: str | None = None) -> None:
+def show_step(
+    step: dict,
+    *,
+    key: str | None = None,
+    trace: list | None = None,
+    user_text: str = "",
+) -> None:
     kind = step.get("kind")
     if kind == "reasoning":
         st.markdown("**Рассуждение модели**")
         st.markdown(step.get("text") or "")
         return
     if kind == "note":
+        if step.get("title") == "Ошибка":
+            st.error(step.get("text") or "Ошибка")
+            return
         st.markdown(f"**{step.get('title') or 'Заметка'}**")
         if step.get("text"):
             st.markdown(step["text"])
@@ -106,9 +140,14 @@ def show_step(step: dict, *, key: str | None = None) -> None:
             draft = step.get("draft") or ""
             if draft:
                 with st.expander("Черновик", key=f"{key}_draft" if key else None):
-                    st.markdown(draft)
+                    show_answer(claims.visible(draft, trace=trace, user_text=user_text))
             return
         st.markdown(step.get("text") or "")
+        return
+    if kind == "audit":
+        st.markdown("**Проверка цифр**")
+        if step.get("text"):
+            st.markdown(step["text"])
         return
     if kind == "gate":
         st.markdown(f"**{step.get('title') or 'Сторож отсечки'}**")
@@ -414,7 +453,18 @@ def show_needs(items: list[dict] | None) -> None:
             st.markdown(line)
 
 
-def show_saved_message(message: dict, *, key: str) -> None:
+def show_answer(markdown: str) -> None:
+    """Текст ответа. Знак «*» — HTML: у ссылки есть адрес, у файла его нет."""
+    st.markdown(markdown, unsafe_allow_html=True)
+
+
+def show_saved_message(
+    message: dict,
+    *,
+    key: str,
+    debug: bool = False,
+    user_text: str = "",
+) -> None:
     content = message.get("content") or ""
     trace = list(message.get("trace") or [])
     if not trace and message.get("role") == "assistant":
@@ -422,140 +472,318 @@ def show_saved_message(message: dict, *, key: str) -> None:
     if message.get("role") == "assistant":
         content = tool_markup.answer_text(content)
     role = message.get("role") or "assistant"
+    # Ключ зависит от режима: иначе Streamlit помнит свёрнутость и не раскрывает ход.
+    panel_key = f"{key}_debug" if debug else key
     with st.chat_message(role, avatar=message_avatar(role)):
         if trace:
-            with st.expander(trace_label(trace), expanded=False, key=key):
-                show_trace(trace, key=key)
+            with st.expander(
+                trace_label(trace),
+                expanded=trace_opened(trace, debug=debug),
+                key=panel_key,
+            ):
+                show_trace(trace, key=panel_key, user_text=user_text)
         for chart_index, chart in enumerate(message_charts(trace)):
             show_chart(chart, key=f"{key}_chart_{chart_index}")
         show_needs(message.get("needs"))
-        if content:
-            st.markdown(content)
+        if content and role == "assistant":
+            show_answer(claims.visible(content, trace=trace, user_text=user_text))
+        elif content:
+            # Вопрос не проверяем: «30 дней» в реплике пользователя — не голая цифра ответа.
+            show_answer(content)
 
 
-def run_agent_turn(
-    llm: LLM,
-    history: list[dict],
-    sources: list[news.Source],
-    mode: str,
-    cutoff: date | None = None,
-) -> TurnResult:
-    """Рисует ход работы над ответом и возвращает то, что нужно сохранить.
+@dataclass
+class FoldedTurn:
+    """Снимок живого хода: то, что уже можно показать и потом записать в сессию."""
 
-    Блок перерисовывается целиком: так он совпадает с блоком у уже сохранённого
-    сообщения. Пока модель ищет и рассуждает, блок раскрыт. Когда пошёл текст
-    ответа, сворачивается — вывод читается сразу, шаги остаются под рукой.
+    answer: str
+    trace: list[dict]
+    needs: list[dict]
+    error: str = ""
+    revising: bool = False
+
+
+def fold_events(events: list, error: str = "") -> FoldedTurn:
+    """Склеивает события `reply` в текст, ход работы и просьбы загрузить данные.
+
+    Куски рассуждения копятся, пока не придёт шаг или текст ответа: в сессии
+    лежит один шаг `reasoning`, а не каждый токен. `reset_answer` стирает
+    черновик — его место займёт доработка.
     """
-    trace_holder = st.empty()
-    charts_holder = st.empty()
-    answer_box = st.empty()
     trace: list[dict] = []
     needs: list[dict] = []
     pending = ""
-    painted = 0
     answer = ""
-    folded = False
-    # Ключ виджета занят до конца прогона, даже если блок уже затёрт через st.empty().
-    # Второй paint с тем же live_chart_0 роняет ответ. Пока графики те же, блок не трогаем.
-    chart_generation = 0
-    shown_charts: list[dict] | None = None
-
-    def visible_steps() -> list[dict]:
-        steps = list(trace)
-        text = pending.strip()
-        if text:
-            steps.append({"kind": "reasoning", "text": text})
-        return steps
-
-    def paint(*, expanded: bool) -> None:
-        steps = visible_steps()
-        if not steps:
-            trace_holder.empty()
-            return
-        with trace_holder.container():
-            with st.expander(trace_label(steps), expanded=expanded):
-                show_trace(steps)
-
-    def paint_charts() -> None:
-        nonlocal chart_generation, shown_charts
-        specs = message_charts(trace)
-        if specs == shown_charts:
-            return
-        if not specs:
-            shown_charts = specs
-            charts_holder.empty()
-            return
-        chart_generation += 1
-        with charts_holder.container():
-            for chart_index, chart in enumerate(specs):
-                show_chart(chart, key=f"live_chart_{chart_generation}_{chart_index}")
-        shown_charts = specs
-
-    def show_answer(*, done: bool) -> None:
-        if answer:
-            answer_box.markdown(answer if done else answer + "▌")
-        elif done or visible_steps():
-            answer_box.empty()
-        else:
-            answer_box.markdown("_Агент работает…_")
+    revising = False
 
     def commit_reasoning() -> None:
-        nonlocal pending, painted
+        nonlocal pending
         text = pending.strip()
         pending = ""
-        painted = 0
         if text:
             trace.append({"kind": "reasoning", "text": text})
 
-    show_answer(done=False)
-    try:
-        for event in reply(llm, history, sources, mode, cutoff=cutoff):
-            if isinstance(event, ReasoningChunk):
-                pending += event.text
-                if not folded and (painted == 0 or len(pending) - painted >= REASONING_PAINT_EVERY):
-                    paint(expanded=True)
-                    painted = len(pending)
-                    show_answer(done=False)
+    for event in events:
+        if isinstance(event, ReasoningChunk):
+            pending += event.text
+            continue
+        if isinstance(event, dict):
+            if event.get("kind") == "needs":
+                needs.extend(event.get("items") or [])
                 continue
-            if isinstance(event, dict):
-                if event.get("kind") == "needs":
-                    needs.extend(event.get("items") or [])
-                    continue
-                # Сигнал, не шаг: черновик уже на экране, его место займёт доработка.
-                if event.get("kind") == "reset_answer":
-                    answer = ""
-                    answer_box.markdown("_Дорабатываю ответ…_")
-                    continue
-                commit_reasoning()
-                trace.append(event)
-                folded = False
-                paint(expanded=True)
-                paint_charts()
-                show_answer(done=False)
-                continue
-            if not isinstance(event, str):
+            if event.get("kind") == "reset_answer":
+                answer = ""
+                revising = True
                 continue
             commit_reasoning()
-            if not folded:
-                folded = True
-                if trace:
-                    paint(expanded=False)
-            answer += event
-            show_answer(done=False)
-    except Exception as exc:
+            trace.append(event)
+            continue
+        if not isinstance(event, str):
+            continue
         commit_reasoning()
-        trace.append({"kind": "note", "title": "Ошибка", "text": str(exc)})
-        paint(expanded=True)
-        paint_charts()
-        show_answer(done=True)
-        return TurnResult(answer=answer, trace=trace, error=str(exc), needs=needs or None)
-
+        revising = False
+        answer += event
     commit_reasoning()
-    if trace:
-        paint(expanded=False)
-    paint_charts()
-    show_answer(done=True)
-    return TurnResult(answer=answer, trace=trace, needs=needs or None)
+    if error:
+        trace.append({"kind": "note", "title": "Ошибка", "text": error})
+    return FoldedTurn(answer=answer, trace=trace, needs=needs, error=error, revising=revising)
+
+
+def saved_reply(folded: FoldedTurn, clarification: str = "") -> dict | None:
+    """Реплика ассистента для сессии. Пустой ход без шагов не записывается."""
+    answer = interrupted_text(folded.answer, folded.trace, clarification or None)
+    if not answer and not folded.trace:
+        return None
+    saved: dict = {"role": "assistant", "content": answer}
+    if folded.trace:
+        saved["trace"] = folded.trace
+    if folded.needs:
+        saved["needs"] = folded.needs
+    return saved
+
+
+def show_live_turn(
+    folded: FoldedTurn,
+    *,
+    stopping: bool,
+    debug: bool = False,
+    user_text: str = "",
+) -> None:
+    """Живой ответ. В отладке ход раскрыт, в обычном режиме его можно открыть."""
+    if folded.trace:
+        panel_key = "live_trace_debug" if debug else "live_trace"
+        with st.expander(
+            trace_label(folded.trace),
+            expanded=trace_opened(folded.trace, debug=debug),
+            key=panel_key,
+        ):
+            show_trace(folded.trace, key=panel_key, user_text=user_text)
+    for chart_index, chart in enumerate(message_charts(folded.trace)):
+        show_chart(chart, key=f"live_chart_{chart_index}")
+    if folded.answer.strip():
+        shown = claims.visible(
+            folded.answer,
+            trace=folded.trace,
+            user_text=user_text,
+            partial=True,
+        )
+        show_answer((shown or "") + "▌")
+        return
+    if stopping:
+        st.markdown("_Останавливаю…_")
+        return
+    if folded.revising:
+        st.markdown("_Ответ не принят, дорабатываю…_")
+        return
+    st.markdown("_Агент работает…_")
+
+
+class AgentJob:
+    """Один ход в фоновом потоке.
+
+    Пока `reply` крутится в скрипте, Streamlit не принимает ни кнопку, ни новое
+    сообщение. Поток только дописывает события. Сессию пишет основной скрипт,
+    когда ход уже закончился: из потока виджеты и файл сессии не трогаем.
+    """
+
+    def __init__(self, session_id: str) -> None:
+        self.session_id = session_id
+        self.control = TurnControl()
+        self.events: list = []
+        self.error = ""
+        self.followup = ""
+        self.discard = False
+        self.done = threading.Event()
+        self._lock = threading.Lock()
+
+    def append(self, event) -> None:
+        with self._lock:
+            self.events.append(event)
+
+    def fail(self, text: str) -> None:
+        with self._lock:
+            self.error = text
+
+    def snapshot(self) -> tuple[list, str]:
+        with self._lock:
+            return list(self.events), self.error
+
+
+def drop_running_job(session_id: str) -> None:
+    """Останавливает ход этой сессии и забывает его: очистка и удаление не ждут ответа."""
+    job = st.session_state.get("agent_job")
+    if job is None or job.session_id != session_id:
+        return
+    job.discard = True
+    job.control.stop()
+    st.session_state.agent_job = None
+    if st.session_state.get("resume_after_job") == session_id:
+        st.session_state.pop("resume_after_job", None)
+
+
+def start_agent_job(
+    session_id: str,
+    llm: LLM,
+    messages: list[dict],
+    sources: list[news.Source],
+    mode: str,
+    cutoff: date | None,
+    debug: bool = False,
+) -> AgentJob:
+    job = AgentJob(session_id)
+
+    def worker() -> None:
+        try:
+            for event in reply(
+                llm,
+                messages,
+                sources,
+                mode,
+                cutoff=cutoff,
+                control=job.control,
+                debug=debug,
+            ):
+                job.append(event)
+        except TurnInterrupted as interrupted:
+            job.append(interrupt_note(interrupted.clarification))
+        except Exception as exc:
+            job.fail(explain_model_error(exc, llm))
+        finally:
+            job.done.set()
+
+    threading.Thread(target=worker, name="oil-baron-turn", daemon=True).start()
+    st.session_state.agent_job = job
+    return job
+
+
+def launch_turn(
+    current: dict,
+    store: dict,
+    llm: LLM,
+    search_mode: str,
+    debug: bool = False,
+) -> None:
+    """Запускает ход по уже записанным репликам.
+
+    Ошибка ключа остаётся в `chat_error` и показывается после перезапуска.
+    Отказ отсечки сразу ложится ответом в сессию: отдельного хода нет.
+    """
+    st.session_state.chat_error = ""
+    missing = []
+    if not llm.base_url:
+        missing.append(BASE_URL_ENV)
+    if not llm.api_key:
+        missing.append(llm.key_env)
+    if missing:
+        st.session_state.chat_error = "Укажите " + " и ".join(missing) + " в .env"
+        return
+    session_cutoff = cutoff_gate.parse_cutoff(current.get("cutoff"))
+    if session_cutoff is not None:
+        ok, _ = cutoff_gate.check_llm(llm_cutoff_date(llm), session_cutoff)
+        if not ok:
+            candidates = [(model.label, llm_cutoff_date(model)) for model in models]
+            rejection = cutoff_gate.llm_rejection_message(
+                session_cutoff,
+                llm.label,
+                llm_cutoff_date(llm),
+                candidates,
+            )
+            current["messages"].append({"role": "assistant", "content": rejection})
+            write_store(store)
+            return
+    start_agent_job(
+        current["id"],
+        llm,
+        request_messages(st.session_state.system_prompt, current["messages"], cutoff=session_cutoff),
+        list(st.session_state.news_sources),
+        search_mode,
+        session_cutoff,
+        debug,
+    )
+
+
+def commit_agent_job(job: AgentJob, store: dict) -> str:
+    """Пишет незаконченный или готовый ответ в сессию. Возвращает уточнение, если оно было."""
+    if job.discard:
+        return ""
+    session = next((item for item in store["sessions"] if item["id"] == job.session_id), None)
+    if session is None:
+        return ""
+    events, error = job.snapshot()
+    folded = fold_events(events, error=error)
+    clarification = job.followup or job.control.clarification or ""
+    saved = saved_reply(folded, clarification)
+    if saved:
+        session["messages"].append(saved)
+    followup = (job.followup or "").strip()
+    if followup:
+        session["messages"].append({"role": "user", "content": followup})
+    write_store(store)
+    return followup
+
+
+@st.fragment(run_every=0.5)
+def live_question(session_id: str) -> str:
+    """Вопрос, на который сейчас отвечает агент. Служебных реплик в сессии нет."""
+    store = st.session_state.get("store") or {}
+    session = next(
+        (item for item in store.get("sessions", []) if item.get("id") == session_id),
+        None,
+    )
+    if session is None:
+        return ""
+    return claims.question_of(session.get("messages"))
+
+
+def watch_turn() -> None:
+    """Ждёт конец хода в другой сессии и перезапускает страницу, чтобы записать ответ."""
+    job = st.session_state.get("agent_job")
+    if job is not None and not job.discard and job.done.is_set():
+        st.rerun()
+
+
+@st.fragment(run_every=0.5)
+def running_turn_panel() -> None:
+    """Дописывает живой ответ, не занимая кнопку «Остановить» и поле ввода.
+
+    Фрагмент просыпается сам, пока поток хода кладёт события. Когда ход
+    кончился, полный перезапуск страницы записывает реплику в сессию.
+    """
+    job = st.session_state.get("agent_job")
+    if job is None or job.discard:
+        return
+    if job.done.is_set():
+        st.rerun()
+    events, error = job.snapshot()
+    with st.chat_message("assistant", avatar=message_avatar("assistant")):
+        show_live_turn(
+            fold_events(events, error=error),
+            stopping=job.control.stopped,
+            debug=bool(st.session_state.get("debug_mode")),
+            user_text=live_question(job.session_id),
+        )
+    if job.done.is_set():
+        st.rerun()
 
 
 def sources_table(sources: list[news.Source]) -> pd.DataFrame:
@@ -1230,6 +1458,7 @@ with st.sidebar:
                 st.session_state.page = "chat"
                 st.rerun()
             if deleted:
+                drop_running_job(current["id"])
                 delete_session(store, current["id"])
                 write_store(store)
                 st.session_state.page = "chat"
@@ -1421,7 +1650,7 @@ st.markdown(
 # и быстрый второй клик уходит в старый виджет и откатывается.
 # `persist_state="session"` хранит выбор, пока открыта другая вкладка.
 with st.container(key="chat_toolbar"):
-    mode_col, clear_col = st.columns([5, 1], vertical_alignment="center")
+    mode_col, debug_col, clear_col = st.columns([4.4, 1.3, 1], vertical_alignment="center")
     if not current["messages"]:
         back_col, date_col = st.columns([2, 3], vertical_alignment="center")
         with back_col:
@@ -1459,8 +1688,18 @@ with st.container(key="chat_toolbar"):
             label_visibility="collapsed",
             help="Где агент ищет новости для ответа. «Весь интернет» отбрасывает ненадёжные сайты.",
         )
+    with debug_col:
+        debug_mode = st.toggle(
+            "Отладка",
+            key="debug_mode",
+            help=(
+                "Ход работы раскрыт, число без источника сразу красное. "
+                "В обычном режиме такой ответ возвращается агенту, не больше трёх попыток."
+            ),
+        )
     with clear_col:
         if st.button("Очистить", icon=":material/mop:", type="tertiary", width="stretch"):
+            drop_running_job(current["id"])
             current["messages"] = []
             write_store(store)
             st.rerun()
@@ -1469,69 +1708,88 @@ chat_status(loaded_models)
 if search_mode != "off" and (gap := news.web_search_gap()):
     st.caption(f"Веб-поиск выключен: нет {gap} в .env.")
 
+llm = next(model for model in models if model.label == st.session_state.model)
+job = st.session_state.get("agent_job")
+if job is not None and job.done.is_set():
+    followup = "" if job.discard else commit_agent_job(job, store)
+    finished_id = job.session_id
+    st.session_state.agent_job = None
+    job = None
+    if followup and finished_id == current["id"]:
+        launch_turn(current, store, llm, search_mode, debug_mode)
+        st.rerun()
+    if followup and finished_id != current["id"] and not st.session_state.get("resume_after_job"):
+        st.session_state.resume_after_job = finished_id
+
+resume_id = st.session_state.get("resume_after_job")
+if (
+    st.session_state.get("agent_job") is None
+    and resume_id == current["id"]
+    and current["messages"]
+    and current["messages"][-1].get("role") == "user"
+):
+    st.session_state.pop("resume_after_job", None)
+    launch_turn(current, store, llm, search_mode, debug_mode)
+    st.rerun()
+if resume_id == current["id"] and st.session_state.get("agent_job") is None:
+    st.session_state.pop("resume_after_job", None)
+
 if not current["messages"]:
     show_empty_desk()
 
+question = ""
 for index, message in enumerate(current["messages"]):
-    show_saved_message(message, key=f"trace_{current['id']}_{index}")
+    show_saved_message(
+        message,
+        key=f"trace_{current['id']}_{index}",
+        debug=debug_mode,
+        user_text=question,
+    )
+    if message.get("role") == "user":
+        question = message.get("content") or ""
+
+notice = st.session_state.pop("chat_error", "")
+if notice:
+    st.error(notice)
+
+job = st.session_state.get("agent_job")
+if job is not None and not job.done.is_set() and not job.discard and job.session_id == current["id"]:
+    # Поле ввода у Streamlit всё равно стоит внизу. Читаем его до рисунка,
+    # чтобы уточнение появилось в этом же проходе, а не после конца хода.
+    prompt = st.chat_input("Уточнение прервёт ход и станет следующим вопросом")
+    if prompt and prompt.strip():
+        job.followup = prompt.strip()
+        job.control.clarify(job.followup)
+        st.rerun()
+    running_turn_panel()
+    if job.followup:
+        with st.chat_message("user", avatar=message_avatar("user")):
+            st.markdown(job.followup)
+    if st.button("Остановить", key="stop_turn", icon=":material/stop_circle:"):
+        job.control.stop()
+        st.rerun()
+    if job.control.stopped:
+        if job.followup:
+            st.caption("Уточнение принято. Текущий шаг ещё завершается.")
+        else:
+            st.caption("Останавливаю. Текущий шаг ещё завершается.")
+    st.stop()
+
+if job is not None and not job.done.is_set() and not job.discard:
+    watch_turn()
+    st.caption("В другой сессии ещё идёт ответ. Новый вопрос остановит его и сохранит уже сделанное.")
 
 prompt = st.chat_input("Спросите про рынок")
-llm = next(model for model in models if model.label == st.session_state.model)
 if not prompt:
     st.stop()
 
 current["messages"].append({"role": "user", "content": prompt})
 write_store(store)
-with st.chat_message("user", avatar=message_avatar("user")):
-    st.markdown(prompt)
+running = st.session_state.get("agent_job")
+if running is not None and not running.done.is_set() and not running.discard:
+    running.control.stop()
+    st.session_state.resume_after_job = current["id"]
+    st.rerun()
 
-missing = []
-if not llm.base_url:
-    missing.append(BASE_URL_ENV)
-if not llm.api_key:
-    missing.append(llm.key_env)
-if missing:
-    st.error("Укажите " + " и ".join(missing) + " в .env")
-    st.stop()
-
-session_cutoff = cutoff_gate.parse_cutoff(current.get("cutoff"))
-if session_cutoff is not None:
-    ok, _ = cutoff_gate.check_llm(llm_cutoff_date(llm), session_cutoff)
-    if not ok:
-        candidates = [(model.label, llm_cutoff_date(model)) for model in models]
-        rejection = cutoff_gate.llm_rejection_message(
-            session_cutoff,
-            llm.label,
-            llm_cutoff_date(llm),
-            candidates,
-        )
-        with st.chat_message("assistant", avatar=message_avatar("assistant")):
-            st.markdown(rejection)
-        current["messages"].append({"role": "assistant", "content": rejection})
-        write_store(store)
-        st.stop()
-
-with st.chat_message("assistant", avatar=message_avatar("assistant")):
-    result = run_agent_turn(
-        llm,
-        request_messages(
-            st.session_state.system_prompt, current["messages"], cutoff=session_cutoff
-        ),
-        st.session_state.news_sources,
-        search_mode,
-        cutoff=session_cutoff,
-    )
-    if result.error:
-        st.error(result.error)
-    show_needs(result.needs)
-
-if result.answer or result.trace:
-    saved: dict = {"role": "assistant", "content": result.answer}
-    if result.trace:
-        saved["trace"] = result.trace
-    if result.needs:
-        saved["needs"] = result.needs
-    current["messages"].append(saved)
-    write_store(store)
-if result.error:
-    st.stop()
+launch_turn(current, store, llm, search_mode, debug_mode)
+st.rerun()

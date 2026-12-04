@@ -20,7 +20,7 @@ from datetime import date, timedelta
 
 from openai import OpenAI
 
-from .llm_env import API_KEY_ENV, api_key, base_url, service_model
+from .llm_env import API_KEY_ENV, api_key, base_url, openai_client_kwargs, service_model
 from .paths import REPO as ROOT
 
 RATINGS_PATH = ROOT / "data" / "domain_ratings.json"
@@ -139,7 +139,7 @@ def _ask_model(domains: list[str]) -> dict[str, Verdict]:
 
     try:
         response = create_completion(
-            OpenAI(api_key=key, base_url=url),
+            OpenAI(api_key=key, base_url=url, **openai_client_kwargs()),
             model=model,
             temperature=0,
             response_format={"type": "json_object"},

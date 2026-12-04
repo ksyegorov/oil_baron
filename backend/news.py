@@ -4,7 +4,9 @@
 
 - RSS-ленты сохранённых источников (`data/news_sources.json`) — самые свежие
   публикации, прямо с сайта;
-- веб-поиск на `{LLM_BASE_URL}/v1/tools/search`. Его охват задаёт `scope`:
+- веб-поиск на `{LLM_BASE_URL}/v1/tools/search`. Если задан `LLM_PROXY`,
+  и этот запрос, и чтение RSS идут через него, как и чат. Охват поиска
+  задаёт `scope`:
   - `sources` — только домены сохранённых источников через оператор `site:`.
     Ответ ещё раз фильтруется по домену, поэтому чужая ссылка не пройдёт,
     даже если поисковик проигнорирует `site:`;
@@ -29,7 +31,8 @@ import feedparser
 import requests
 
 from . import reliability
-from .llm_env import API_KEY_ENV, BASE_URL_ENV, api_key, base_url
+from .claims import CONTRACT as NUMBER_CONTRACT
+from .llm_env import API_KEY_ENV, BASE_URL_ENV, api_key, base_url, request_proxies
 from .paths import REPO as ROOT
 
 SOURCES_PATH = ROOT / "data" / "news_sources.json"
@@ -257,7 +260,7 @@ def search_tool(sources: list[Source], scope: str = "sources") -> dict:
             "Всё равно проверяй: предпочитай первоисточники (регулятор, компания, ОПЕК, МЭА) "
             "и агентства перепечаткам; факт, найденный только у одного источника, помечай "
             "как неподтверждённый; при расхождении цифр покажи оба варианта. "
-            "Ссылайся только на найденные материалы: источник, дата, ссылка. "
+            "Цифру ставь тегом fact, в ref — ссылка из выдачи. Дату — тегом date. "
             "Если ничего не найдено, так и скажи и не подставляй новости по памяти. "
             f"{ACCESS_ERROR_RULE}"
             "Один вызов на ответ. Повторный — только если этот ничего не вернул "
@@ -268,7 +271,7 @@ def search_tool(sources: list[Source], scope: str = "sources") -> dict:
             "Ищет новости нефтегазовой отрасли только в источниках, которые сохранил "
             f"пользователь: {names}. Других источников новостей у тебя нет. "
             "Ищет в RSS-лентах (свежие публикации) и веб-поиском по сайтам этих источников "
-            "(архив). Ссылайся только на найденные материалы: источник, дата, ссылка. "
+            "(архив). Цифру ставь тегом fact, в ref — ссылка из выдачи. Дату — тегом date. "
             "Если ничего не найдено, так и скажи и не подставляй новости по памяти. "
             f"{ACCESS_ERROR_RULE}"
             "Один вызов на ответ. Повторный — только если этот ничего не вернул "
@@ -307,9 +310,12 @@ def search_tool(sources: list[Source], scope: str = "sources") -> dict:
 # Рядом с выдачей, как CITATION_NOTE у фрагментов отчёта. Издание и дата модель
 # ставит и без этого, а поле link в прогоне сценариев выпадало.
 CITATION_NOTE = (
-    "У каждого материала, на который опирается ответ, укажи издание, дату "
-    "и ссылку из поля link. Скопируй link символ в символ, адрес не исправляй. "
-    "Без ссылки материал не цитируй."
+    "Цифру из материала поставь тегом fact, в ref скопируй link символ в символ. "
+    "Дату публикации поставь тегом date. "
+    "Каждый использованный материал закрой тегом news с тем же link: "
+    "экран поставит знак *. По наведению виден адрес, по нажатию он открывается. "
+    "Адрес вне тега не копируй. "
+    + NUMBER_CONTRACT
 )
 
 
@@ -639,6 +645,7 @@ def _web_request(query: str, api_key: str, count: int) -> tuple[list[dict], str]
             headers={"Authorization": f"Bearer {api_key}"},
             json={"query": query, "count": count},
             timeout=REQUEST_TIMEOUT * 2,
+            proxies=request_proxies(),
         )
     except requests.RequestException as exc:
         return [], _reach_error(exc)
@@ -727,7 +734,17 @@ def _timestamp(item: NewsItem) -> float:
 
 
 def _get(url: str) -> requests.Response:
-    response = requests.get(url, headers=HEADERS, timeout=REQUEST_TIMEOUT)
+    """Страница или лента источника. Прокси — `LLM_PROXY`, если он задан.
+
+    Пустая переменная оставляет прямое соединение. Ряды и веса этот вызов
+    не качает: у них свои запросы.
+    """
+    response = requests.get(
+        url,
+        headers=HEADERS,
+        timeout=REQUEST_TIMEOUT,
+        proxies=request_proxies(),
+    )
     response.raise_for_status()
     return response
 

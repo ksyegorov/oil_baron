@@ -48,6 +48,19 @@ def test_builtin_series_are_readable_and_not_deletable():
         forecast.delete_datasets(["brent-spot"])
 
 
+def test_csv_row_is_the_editor_line_of_the_month():
+    """Номер строки CSV — строка файла, заголовок считается"""
+    filename, first = forecast.csv_row("brent-spot", "1987-05")
+    assert filename == "brent-spot.csv"
+    assert first == 2
+    same, later = forecast.csv_row("brent-spot", "2026-10")
+    assert same == filename
+    assert later is not None and later > first
+    missing_name, missing = forecast.csv_row("brent-spot", "1900-01")
+    assert missing_name == filename
+    assert missing is None
+
+
 def test_chart_can_take_points_from_the_saved_csv():
     """График берёт точки из сохранённого CSV"""
     arguments = {
@@ -183,31 +196,48 @@ def test_private_urls_are_refused_and_a_csv_link_is_clipped(sandbox, monkeypatch
 
 
 def test_series_window_stops_at_the_cutoff(sandbox):
-    """Окно ряда кончается на последнем закрытом месяце"""
-    window = forecast.read_series(["brent-spot"], 3, until=date(2016, 6, 15))
-    assert window["series"][0]["end"] == "2016-05"
-    assert [point["x"] for point in window["series"][0]["points"]] == ["2016-03", "2016-04", "2016-05"]
-    assert "пуст" in forecast.read_series(["brent-spot"], 3, until=date(1987, 5, 1))["error"]
+    """Снимок новее отсечки закрывает ряд, более ранний обрезается по закрытому месяцу"""
+    blocked = forecast.read_series(["brent-spot"], 3, until=date(2016, 6, 15))
+    assert "закрыт" in blocked["error"]
+    assert "2026-12-01" in blocked["error"]
     assert "дважды" in forecast.read_series(["brent-spot", "brent-spot"], 3)["error"]
     assert "не больше" in forecast.read_series(["brent-spot"] * 5, 3)["error"]
     assert "целым числом" in forecast.read_series(["brent-spot"], True)["error"]
 
+    saved = forecast.save_upload(csv_months(12, 2018), "Учебный", "date", "price")
+    meta_path = forecast.UPLOADS_DIR / f"{saved['id']}.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["as_of"] = "2018-07-31"
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    window = forecast.read_series([saved["id"]], 3, until=date(2018, 8, 15))
+    assert window["series"][0]["end"] == "2018-07"
+    assert [point["x"] for point in window["series"][0]["points"]] == ["2018-05", "2018-06", "2018-07"]
+
     filled, windows = forecast.attach_chart_series(
+        {
+            "title": "Спот",
+            "series": [{"name": "Учебный", "dataset_id": saved["id"], "last_months": 6}],
+        },
+        until=date(2018, 8, 15),
+    )
+    assert windows[0]["end"] == "2018-07"
+    assert all(point["x"] <= "2018-07" for point in filled["series"][0]["points"])
+
+    chart = forecast.attach_chart_series(
         {
             "title": "Спот",
             "series": [{"name": "Brent", "dataset_id": "brent-spot", "last_months": 6}],
         },
         until=date(2016, 6, 15),
-    )
-    assert windows[0]["end"] == "2016-05"
-    assert all(point["x"] <= "2016-05" for point in filled["series"][0]["points"])
+    )[0]
+    assert "закрыт" in chart["error"]
 
-    saved = forecast.save_upload(csv_months(12, 2018), "Без снимка", "date", "price")
-    meta_path = forecast.UPLOADS_DIR / f"{saved['id']}.json"
-    meta = json.loads(meta_path.read_text(encoding="utf-8"))
     meta.pop("as_of")
     meta_path.write_text(json.dumps(meta), encoding="utf-8")
     assert "as_of" in forecast.read_series([saved["id"]], 3, until=date(2019, 1, 15))["error"]
+    meta["as_of"] = "2018-01-01"
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    assert "пуст" in forecast.read_series([saved["id"]], 3, until=date(2018, 1, 15))["error"]
 
 
 def test_loaded_models_are_refit_before_the_cutoff(sandbox):

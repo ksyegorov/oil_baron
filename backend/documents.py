@@ -38,6 +38,7 @@ from datetime import date
 from pathlib import Path
 
 from . import cutoff_gate
+from .claims import CONTRACT as NUMBER_CONTRACT
 from .paths import REPO as ROOT
 
 CATALOG_PATH = ROOT / "data" / "documents.json"
@@ -64,10 +65,11 @@ DEFAULT_K = 5
 MAX_K = 20
 EMBED_BATCH = 8
 CITATION_NOTE = (
-    "В ответе укажи источник каждого фрагмента, на который опираешься: "
-    "название документа и страницу. Не добавляй цифры и формулировки отчёта, "
-    "которых нет в этих фрагментах. Нет ячейки в поле text — нет строки разбивки. "
-    "Не восстанавливай таблицу по памяти, даже если страница названа."
+    "Цифру из фрагмента поставь тегом fact: ref вида doc:id:страница, "
+    "id и страница — из полей фрагмента. Название, имя файла и адрес в текст не копируй. "
+    "Экран поставит знак *: по наведению видны имя файла и страница, нажатие ничего не открывает. "
+    "Нет числа в поле text — нет этой цифры в ответе. "
+    + NUMBER_CONTRACT
 )
 
 _lock = threading.RLock()
@@ -324,6 +326,7 @@ def search(query: str, k: int = DEFAULT_K, until: date | None = None) -> dict:
     }
     titles = {document.id: document.title for document in catalog.documents}
     urls = {document.id: document.source_url for document in catalog.documents}
+    published = {document.id: document.published for document in catalog.documents}
     if not query:
         return _empty_search(query, k, "Пустой запрос.")
     if not enabled:
@@ -350,6 +353,8 @@ def search(query: str, k: int = DEFAULT_K, until: date | None = None) -> dict:
                 "filename": chunk["filename"],
                 "page": chunk["page"],
                 "source_url": urls.get(doc_id, ""),
+                # Дата из каталога едет с фрагментом: сторож сравнивает её и не ищет отчёт второй раз.
+                "published": published.get(doc_id, ""),
                 "score": round(float(score), 3),
                 "text": chunk["text"],
             }
@@ -379,8 +384,8 @@ def search_tool() -> dict:
                 "и отвечать нужно по уже найденным фрагментам. "
                 "Параметр k — сколько фрагментов вернуть: 3–5 для одного факта, "
                 "8–12, когда нужно свести несколько мест отчёта. "
-                "В ответе пользователю каждый использованный фрагмент сопровождай источником "
-                "из результата: название документа и страница. "
+                "В ответе пользователю цифру фрагмента ставь тегом fact "
+                "с ref doc:id:страница из результата. "
                 "Не добавляй цифры отчёта, которых нет во фрагментах."
             ),
             "parameters": {

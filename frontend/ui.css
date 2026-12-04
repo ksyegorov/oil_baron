@@ -374,6 +374,33 @@
   max-width: 72ch;
 }
 
+/* Число, которое проверка не приняла. Цвет один и в отладке, и после лимита попыток. */
+.unconfirmed {
+  color: #b42318;
+  font-weight: 650;
+  background: rgba(180, 35, 24, 0.1);
+  border-radius: 0.2em;
+  padding: 0 0.15em;
+}
+
+.unconfirmed a {
+  color: #b42318;
+}
+
+/* Знак источника. Ссылка открывается, файл только показывает подсказку. */
+.src-link,
+.src-file {
+  font-weight: 700;
+  padding: 0 0.12em;
+  border-bottom: 1px dotted #8a4b12;
+  text-decoration: none;
+}
+
+.src-file {
+  color: #8a4b12;
+  cursor: help;
+}
+
 [data-testid="stChatMessage"] {
   background: transparent !important;
   padding: 0.2rem 0 0.65rem;

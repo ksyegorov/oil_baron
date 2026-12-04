@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from backend import agent, forecast, news, tool_markup
+from backend import agent, claims, forecast, news, tool_markup
 from tests.conftest import drain
 from tests.llm_imitator import Imitator
 
@@ -18,12 +18,19 @@ LEAK = (
 )
 
 
-def play(monkeypatch, answers, messages, sources=(), mode="off", cutoff=None):
+def play(monkeypatch, answers, messages, sources=(), mode="off", cutoff=None, debug=False):
     """Прогоняет один ответ. Провайдер — имитатор, не живой API."""
     imitator = Imitator(answers)
     imitator.install(monkeypatch, agent)
     events, _ = drain(
-        agent.reply(llm(), list(messages), list(sources), mode, cutoff=cutoff)
+        agent.reply(
+            llm(),
+            list(messages),
+            list(sources),
+            mode,
+            cutoff=cutoff,
+            debug=debug,
+        )
     )
     return imitator, events
 
@@ -104,6 +111,19 @@ def test_request_strips_a_leaked_call_and_adds_the_cutoff(desk):
     assert "DSML" not in messages[2]["content"]
 
 
+def test_revise_request_asks_to_tag_a_bare_number():
+    """Доработка просит поставить тег, а не убрать голое число"""
+    text = agent.revise_request("", "- 2025: число вне тега")
+    assert "Проверка цифр:" in text
+    assert "2025: число вне тега" in text
+    assert "поставь тег" in text
+    assert "WEO-<date>2025</date>" in text
+    assert "замени словами" not in text
+    assert "Не добавляй цифр" not in text
+    assert claims.audit("из WEO-<date>2025</date>.").ok
+    assert claims.audit("<date>WEO-2025</date>").issues[0].reason == "это не дата"
+
+
 def test_review_keeps_the_source_and_the_end_of_the_series():
     """Проверка черновика не вырезает источник и конец ряда"""
     assert "только если пользователь сам его задал" in agent.REVIEW_PROMPT
@@ -112,7 +132,8 @@ def test_review_keeps_the_source_and_the_end_of_the_series():
     assert "источник цифры не удаляй" in text
     assert "не сегодняшняя котировка" in text
     prompt = agent.read_system_prompt()
-    assert "Разницу, сумму и среднее новым числом не пиши" in prompt
+    assert "<calc" in prompt
+    assert "Среднее двух рядов" in prompt
 
 
 def test_review_parses_json_and_keeps_a_draft_when_it_is_broken():
@@ -124,6 +145,105 @@ def test_review_parses_json_and_keeps_a_draft_when_it_is_broken():
     assert "таймаут" in step["text"]
     assert "fits" not in step
     assert agent.clip("абвгде", 4) == "аб\n…\nде"
+
+
+def _broken(message: str, cause: BaseException | None = None, **attrs):
+    error = RuntimeError(message)
+    for key, value in attrs.items():
+        setattr(error, key, value)
+    if cause is not None:
+        error.__cause__ = cause
+    return error
+
+
+def test_connection_error_names_the_model_and_the_cause():
+    """Сбой сети к модели называет адрес и причину, ключ в текст не попадает"""
+    refused = _broken(
+        "Connection error.",
+        ConnectionError("[Errno 61] Connection refused"),
+        request=SimpleNamespace(url=SimpleNamespace(host="api.example.test")),
+    )
+    text = agent.explain_model_error(refused, llm())
+    assert "test-model" in text
+    assert "api.example.test" in text
+    assert "соединение отклонено" in text
+    assert "LLM_BASE_URL" in text
+    assert "Connection error" not in text
+    assert "secret" not in text
+
+    lost = _broken("Connection error.", OSError("nodename nor servname provided, or not known"))
+    lost_text = agent.explain_model_error(lost, llm())
+    assert "имя сервера не нашлось" in lost_text
+    assert "example.invalid" in lost_text
+
+    slow = _broken("Request timed out.")
+    assert "не ответила вовремя" in agent.explain_model_error(slow, llm())
+
+    denied = _broken(
+        "Incorrect API key provided: sk-supersecretvalue",
+        status_code=401,
+    )
+    denied_text = agent.explain_model_error(
+        denied,
+        agent.LLM("тест", "https://api.example.test", "LLM_API_KEY", "sk-supersecretvalue", "test-model", ""),
+    )
+    assert "отклонил ключ" in denied_text
+    assert "LLM_API_KEY" in denied_text
+    assert "sk-supersecretvalue" not in denied_text
+    assert "Incorrect API key provided" in denied_text
+
+    missing = _broken("model not found", status_code=404)
+    missing_text = agent.explain_model_error(missing, llm())
+    assert "не найдены" in missing_text
+    assert "LLMS" in missing_text
+
+    down = _broken("bad gateway", status_code=503)
+    assert "503" in agent.explain_model_error(down, llm())
+
+    bare = _broken("Connection error.")
+    bare_text = agent.explain_model_error(bare, None)
+    assert "сеть не ответила" in bare_text
+    assert "Connection error" not in bare_text
+
+
+def test_proxy_from_env_is_optional_and_hides_its_password(monkeypatch):
+    """Пустой LLM_PROXY не меняет клиент, пароль из заполненного в ошибку не попадает"""
+    from backend import llm_env
+
+    monkeypatch.delenv("LLM_PROXY", raising=False)
+    assert llm_env.proxy() == ""
+    assert llm_env.openai_client_kwargs() == {}
+    assert llm_env.openai_client_kwargs(timeout=180) == {"timeout": 180}
+
+    monkeypatch.setenv("LLM_PROXY", "  http://user:s3cret@127.0.0.1:8888  ")
+    assert llm_env.proxy() == "http://user:s3cret@127.0.0.1:8888"
+    kwargs = llm_env.openai_client_kwargs(timeout=180)
+    http = kwargs["http_client"]
+    try:
+        assert kwargs["timeout"] == 180
+        assert http.trust_env is False
+        pool = next(iter(http._mounts.values()))._pool
+        assert pool._proxy_url.host == b"127.0.0.1"
+        assert pool._proxy_url.port == 8888
+    finally:
+        http.close()
+
+    error = _broken(
+        "Connection error.",
+        OSError("ProxyError via http://user:s3cret@127.0.0.1:8888"),
+    )
+    text = agent.explain_model_error(error, llm())
+    assert "s3cret" not in text
+    assert "127.0.0.1:8888" not in text
+    assert "LLM_PROXY" in text
+
+    imitator, events = play(
+        monkeypatch,
+        ["Цена стабильна."],
+        [{"role": "user", "content": "Цена?"}],
+    )
+    assert imitator.exchanges
+    assert "Цена стабильна." in "".join(prose(events))
 
 
 def test_arguments_survive_broken_json():
@@ -346,11 +466,11 @@ def test_reply_rewrites_a_draft_that_misses_the_question(monkeypatch):
         [
             "мимо",
             '{"fits": false, "comments": "нет цены"}',
-            "Цена 80.",
+            "Точной цены в материалах нет.",
         ],
         [{"role": "user", "content": "Какая цена?"}],
     )
-    assert prose(events) == ["мимо", "Цена 80."]
+    assert prose(events) == ["мимо", "Точной цены в материалах нет."]
     review = steps(events, "review")[0]
     assert review["fits"] is False
     assert review["draft"] == "мимо"
@@ -361,7 +481,65 @@ def test_reply_rewrites_a_draft_that_misses_the_question(monkeypatch):
     revise = imitator.exchanges[2].request
     assert "tools" not in revise
     assert any("Перепиши ответ" in (message.get("content") or "") for message in revise["messages"])
-    assert imitator.exchanges[2].answer == "Цена 80."
+    assert imitator.exchanges[2].answer == "Точной цены в материалах нет."
+    assert len(imitator.exchanges) == 3
+    assert steps(events, "audit")[-1]["ok"] is True
+
+
+def test_reply_returns_a_bare_number_until_the_third_attempt(monkeypatch):
+    """Голое число не принимается. После третьего текста ответ остаётся как есть"""
+    imitator, events = play(
+        monkeypatch,
+        [
+            "Цена 80.",
+            '{"fits": true}',
+            "Опять 81.",
+            "Снова 82.",
+        ],
+        [{"role": "user", "content": "Какая цена?"}],
+    )
+    assert prose(events) == ["Цена 80.", "Опять 81.", "Снова 82."]
+    assert len(steps(events, "reset_answer")) == 2
+    assert len(steps(events, "audit")) == 3
+    assert steps(events, "audit")[-1]["ok"] is False
+    rejected = [step for step in steps(events, "note") if step.get("title") == "Ответ не принят"]
+    assert len(rejected) == 2
+    assert "80" in rejected[0]["text"]
+    assert any(step.get("title") == "Лимит попыток" for step in steps(events, "note"))
+    assert len(imitator.exchanges) == 4
+    last = imitator.exchanges[-1].request
+    assert "tools" not in last
+    assert "Проверка цифр" in last["messages"][-1]["content"]
+    assert "81" in last["messages"][-1]["content"]
+
+
+def test_debug_mode_accepts_a_bare_number_without_a_retry(monkeypatch):
+    """В отладке голое число остаётся в ответе и не возвращается агенту"""
+    imitator, events = play(
+        monkeypatch,
+        ["Цена 80.", '{"fits": true}'],
+        [{"role": "user", "content": "Какая цена?"}],
+        debug=True,
+    )
+    assert prose(events) == ["Цена 80."]
+    assert not steps(events, "reset_answer")
+    assert steps(events, "audit")[-1]["ok"] is False
+    assert not any(step.get("title") == "Лимит попыток" for step in steps(events, "note"))
+    assert len(imitator.exchanges) == 2
+
+
+def test_reply_rewrites_a_bare_number_even_when_the_draft_fits(monkeypatch):
+    """Голое число уходит на доработку, даже если запрос закрыт"""
+    imitator, events = play(
+        monkeypatch,
+        ["Цена 80.", '{"fits": true}', "Точной цены нет."],
+        [{"role": "user", "content": "Какая цена?"}],
+    )
+    assert prose(events) == ["Цена 80.", "Точной цены нет."]
+    assert steps(events, "review")[0]["fits"] is True
+    assert steps(events, "reset_answer")
+    assert steps(events, "audit")[-1]["ok"] is True
+    assert "tools" not in imitator.exchanges[2].request
     assert len(imitator.exchanges) == 3
 
 
@@ -591,3 +769,66 @@ def test_reply_reports_a_missing_resource_without_rewriting_the_request(monkeypa
     assert review_at < needs_at
     assert "ряд Brent" in tool_bodies(imitator.exchanges[1].request)[0]
     assert len(imitator.exchanges) == 3
+
+
+def test_stop_closes_the_model_stream_between_chunks(monkeypatch):
+    """Остановка между кусками ответа обрывает поток и закрывает его"""
+    control = agent.TurnControl()
+    first = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                delta=SimpleNamespace(content="Черновик.", reasoning_content=None, tool_calls=None)
+            )
+        ]
+    )
+    second = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                delta=SimpleNamespace(content=" Хвост.", reasoning_content=None, tool_calls=None)
+            )
+        ]
+    )
+
+    class Stream:
+        def __iter__(self):
+            yield first
+            control.stop()
+            yield second
+
+        def close(self):
+            self.closed = True
+
+    stream = Stream()
+    stream.closed = False
+    monkeypatch.setattr(agent, "create_completion", lambda *_args, **_kwargs: stream)
+    collected = []
+    generator = agent.stream_round(
+        None, llm(), [{"role": "user", "content": "цена"}], None, control=control
+    )
+    with pytest.raises(agent.TurnInterrupted):
+        while True:
+            collected.append(next(generator))
+    assert collected == ["Черновик."]
+    assert stream.closed
+    assert control.stopped
+
+
+def test_clarification_is_the_text_of_the_interrupt():
+    """Уточнение сохраняется в обрыве, уже написанный ответ не подменяется"""
+    control = agent.TurnControl()
+    control.clarify("  только Brent ")
+    assert control.clarification == "только Brent"
+    with pytest.raises(agent.TurnInterrupted) as caught:
+        control.checkpoint()
+    note = agent.interrupt_note(caught.value.clarification)
+    assert note["title"] == agent.CLARIFY_TITLE
+    assert "только Brent" in note["text"]
+    assert agent.interrupted_text("уже есть", [note], "только Brent") == "уже есть"
+    assert agent.interrupted_text("", [note], "только Brent") == "Ход прерван, чтобы учесть уточнение."
+    stopped = agent.interrupt_note(None)
+    assert stopped["title"] == agent.STOP_TITLE
+    assert agent.interrupted_text("", [stopped]) == "Остановлено."
+    assert agent.find_interrupt(RuntimeError("обёртка")) is None
+    wrapped = RuntimeError("обёртка")
+    wrapped.__cause__ = caught.value
+    assert agent.find_interrupt(wrapped) is caught.value
